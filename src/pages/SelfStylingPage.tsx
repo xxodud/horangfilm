@@ -236,14 +236,15 @@ function createProceduralTile(film: FilmItem): HTMLCanvasElement {
   return tile;
 }
 
-// Fast edge-aware BFS flood fill for Smart Click-to-Wrap
+// Architectural edge-locked BFS flood fill for Smart Click-to-Wrap
+// Uses Sobel edge barriers + perceptual color/chroma distance so doors never bleed into adjacent walls
 function computeSmartMask(
   srcImage: HTMLImageElement,
   normX: number,
   normY: number,
   tolerance: number
 ): MagicMaskData {
-  const maxDim = 420;
+  const maxDim = 480;
   const scale = Math.min(1, maxDim / Math.max(srcImage.naturalWidth, srcImage.naturalHeight));
   const w = Math.max(16, Math.round(srcImage.naturalWidth * scale));
   const h = Math.max(16, Math.round(srcImage.naturalHeight * scale));
@@ -257,11 +258,98 @@ function computeSmartMask(
 
   octx.drawImage(srcImage, 0, 0, w, h);
   const pixels = octx.getImageData(0, 0, w, h).data;
+  const total = w * h;
+
+  // 1. Light 3x3 smoothing to suppress camera ISO noise while preserving door frames & wall seams
+  const smoothR = new Float32Array(total);
+  const smoothG = new Float32Array(total);
+  const smoothB = new Float32Array(total);
+  for (let y = 0; y < h; y++) {
+    const ym1 = y > 0 ? y - 1 : 0;
+    const yp1 = y < h - 1 ? y + 1 : h - 1;
+    for (let x = 0; x < w; x++) {
+      const xm1 = x > 0 ? x - 1 : 0;
+      const xp1 = x < w - 1 ? x + 1 : w - 1;
+      const p = y * w + x;
+      const c = p * 4;
+      const l = (y * w + xm1) * 4;
+      const r = (y * w + xp1) * 4;
+      const t = (ym1 * w + x) * 4;
+      const b = (yp1 * w + x) * 4;
+      // 4-weighted center + 4 cardinal neighbors (sharp-edge preserving)
+      smoothR[p] = (pixels[c] * 4 + pixels[l] + pixels[r] + pixels[t] + pixels[b]) / 8;
+      smoothG[p] = (pixels[c + 1] * 4 + pixels[l + 1] + pixels[r + 1] + pixels[t + 1] + pixels[b + 1]) / 8;
+      smoothB[p] = (pixels[c + 2] * 4 + pixels[l + 2] + pixels[r + 2] + pixels[t + 2] + pixels[b + 2]) / 8;
+    }
+  }
+
+  // 2. Compute multi-channel Sobel edge magnitude map (catches door frames, moldings, shadow gaps)
+  const edgeMag = new Float32Array(total);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const p = y * w + x;
+      const tl = p - w - 1;
+      const t = p - w;
+      const tr = p - w + 1;
+      const l = p - 1;
+      const r = p + 1;
+      const bl = p + w - 1;
+      const b = p + w;
+      const br = p + w + 1;
+
+      const gxR = (-smoothR[tl] + smoothR[tr] - 2 * smoothR[l] + 2 * smoothR[r] - smoothR[bl] + smoothR[br]) * 0.25;
+      const gyR = (-smoothR[tl] - 2 * smoothR[t] - smoothR[tr] + smoothR[bl] + 2 * smoothR[b] + smoothR[br]) * 0.25;
+
+      const gxG = (-smoothG[tl] + smoothG[tr] - 2 * smoothG[l] + 2 * smoothG[r] - smoothG[bl] + smoothG[br]) * 0.25;
+      const gyG = (-smoothG[tl] - 2 * smoothG[t] - smoothG[tr] + smoothG[bl] + 2 * smoothG[b] + smoothG[br]) * 0.25;
+
+      const gxB = (-smoothB[tl] + smoothB[tr] - 2 * smoothB[l] + 2 * smoothB[r] - smoothB[bl] + smoothB[br]) * 0.25;
+      const gyB = (-smoothB[tl] - 2 * smoothB[t] - smoothB[tr] + smoothB[bl] + 2 * smoothB[b] + smoothB[br]) * 0.25;
+
+      const mR = Math.hypot(gxR, gyR);
+      const mG = Math.hypot(gxG, gyG);
+      const mB = Math.hypot(gxB, gyB);
+      edgeMag[p] = Math.max(mR, mG, mB);
+    }
+  }
+
+  // Edge barrier threshold scales strictly with tolerance (tight default prevents wall bleed!)
+  const edgeCutoff = Math.max(8, Math.min(34, 7 + tolerance * 0.42));
+  const rawBarrier = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    if (edgeMag[i] >= edgeCutoff) rawBarrier[i] = 1;
+  }
+
+  // Seal 1-pixel diagonal/pinhole leaks along door frame seams
+  const barrier = new Uint8Array(rawBarrier);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const p = y * w + x;
+      if (rawBarrier[p]) continue;
+      if (
+        (rawBarrier[p - 1] && rawBarrier[p + 1]) ||
+        (rawBarrier[p - w] && rawBarrier[p + w]) ||
+        (rawBarrier[p - w - 1] && rawBarrier[p + w + 1]) ||
+        (rawBarrier[p - w + 1] && rawBarrier[p + w - 1])
+      ) {
+        barrier[p] = 1;
+      }
+    }
+  }
 
   const sx = Math.min(w - 1, Math.max(0, Math.round(normX * (w - 1))));
   const sy = Math.min(h - 1, Math.max(0, Math.round(normY * (h - 1))));
 
-  // Average a 3x3 seed patch so clicking on wood grain / noise picks the true surface tone
+  // Clear barrier right at click center so user click always starts cleanly
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const nx = Math.min(w - 1, Math.max(0, sx + dx));
+      const ny = Math.min(h - 1, Math.max(0, sy + dy));
+      barrier[ny * w + nx] = 0;
+    }
+  }
+
+  // Average 3x3 seed patch
   let sr = 0;
   let sg = 0;
   let sb = 0;
@@ -270,10 +358,10 @@ function computeSmartMask(
     for (let dx = -1; dx <= 1; dx++) {
       const nx = Math.min(w - 1, Math.max(0, sx + dx));
       const ny = Math.min(h - 1, Math.max(0, sy + dy));
-      const idx = (ny * w + nx) * 4;
-      sr += pixels[idx];
-      sg += pixels[idx + 1];
-      sb += pixels[idx + 2];
+      const p = ny * w + nx;
+      sr += smoothR[p];
+      sg += smoothG[p];
+      sb += smoothB[p];
       sc++;
     }
   }
@@ -281,11 +369,22 @@ function computeSmartMask(
   sg /= sc;
   sb /= sc;
 
-  const tolSq = tolerance * tolerance * 3;
-  const edgeJumpSq = Math.max(22, tolerance * 0.72) ** 2 * 3;
+  // Perceptual luminance + chroma distance (separates warm door from cool wall even at equal brightness)
+  const colorDist = (r1: number, g1: number, b1: number, r2: number, g2: number, b2: number) => {
+    const dr = r1 - r2;
+    const dg = g1 - g2;
+    const db = b1 - b2;
+    const lumaDiff = Math.sqrt(0.3 * dr * dr + 0.59 * dg * dg + 0.11 * db * db);
+    const chromaDiff =
+      (Math.abs(r1 - g1 - (r2 - g2)) + Math.abs(g1 - b1 - (g2 - b2))) * 0.28;
+    return lumaDiff + chromaDiff;
+  };
 
-  const visited = new Uint8Array(w * h);
-  const queue = new Int32Array(w * h);
+  const maxSeedDist = tolerance;
+  const maxStepDist = Math.max(4.5, tolerance * 0.38);
+
+  const visited = new Uint8Array(total);
+  const queue = new Int32Array(total);
   let head = 0;
   let tail = 0;
 
@@ -298,10 +397,9 @@ function computeSmartMask(
     const pos = queue[head++];
     const cx = pos % w;
     const cy = (pos - cx) / w;
-    const cIdx = pos * 4;
-    const cr = pixels[cIdx];
-    const cg = pixels[cIdx + 1];
-    const cb = pixels[cIdx + 2];
+    const cr = smoothR[pos];
+    const cg = smoothG[pos];
+    const cb = smoothB[pos];
 
     const neighbors = [
       cx > 0 ? pos - 1 : -1,
@@ -312,24 +410,16 @@ function computeSmartMask(
 
     for (let i = 0; i < 4; i++) {
       const npos = neighbors[i];
-      if (npos < 0 || visited[npos]) continue;
-      const nIdx = npos * 4;
-      const nr = pixels[nIdx];
-      const ng = pixels[nIdx + 1];
-      const nb = pixels[nIdx + 2];
+      if (npos < 0 || visited[npos] || barrier[npos]) continue;
 
-      // Distance to seed color AND local edge jump check
-      const drSeed = nr - sr;
-      const dgSeed = ng - sg;
-      const dbSeed = nb - sb;
-      const distSeedSq = drSeed * drSeed + dgSeed * dgSeed + dbSeed * dbSeed;
+      const nr = smoothR[npos];
+      const ng = smoothG[npos];
+      const nb = smoothB[npos];
 
-      const drLoc = nr - cr;
-      const dgLoc = ng - cg;
-      const dbLoc = nb - cb;
-      const distLocSq = drLoc * drLoc + dgLoc * dgLoc + dbLoc * dbLoc;
-
-      if (distSeedSq <= tolSq && distLocSq <= edgeJumpSq) {
+      if (
+        colorDist(nr, ng, nb, sr, sg, sb) <= maxSeedDist &&
+        colorDist(nr, ng, nb, cr, cg, cb) <= maxStepDist
+      ) {
         visited[npos] = 1;
         mask[npos] = 255;
         queue[tail++] = npos;
@@ -337,7 +427,7 @@ function computeSmartMask(
     }
   }
 
-  // Light 1-pass hole closing so tiny wood-grain specks inside the surface get cleanly covered
+  // Fill tiny interior specks (wood grain / reflection dots) without crossing outside borders
   const closed = new Uint8Array(mask);
   for (let y = 1; y < h - 1; y++) {
     for (let x = 1; x < w - 1; x++) {
@@ -353,7 +443,24 @@ function computeSmartMask(
     }
   }
 
-  return { width: w, height: h, data: closed };
+  // Gentle 1px snap right up to the inner side of the door seam (only if color still matches closely)
+  const snapped = new Uint8Array(closed);
+  const snapDist = maxSeedDist * 1.15;
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const p = y * w + x;
+      if (closed[p] === 0) {
+        if (
+          (closed[p - 1] || closed[p + 1] || closed[p - w] || closed[p + w]) &&
+          colorDist(smoothR[p], smoothG[p], smoothB[p], sr, sg, sb) <= snapDist
+        ) {
+          snapped[p] = 255;
+        }
+      }
+    }
+  }
+
+  return { width: w, height: h, data: snapped };
 }
 
 export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => {
@@ -388,7 +495,8 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
   });
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(SAMPLE_PRESETS[0].defaultZones[1].id);
   const [toolMode, setToolMode] = useState<ToolMode>('magic');
-  const [magicTolerance, setMagicTolerance] = useState<number>(34);
+  const [magicTolerance, setMagicTolerance] = useState<number>(18);
+  const lastMagicSeedRef = useRef<{ zoneId: string; maskIndex: number; x: number; y: number } | null>(null);
   const [draftPolygon, setDraftPolygon] = useState<Point[]>([]);
   const [rectStart, setRectStart] = useState<Point | null>(null);
   const [rectCurrent, setRectCurrent] = useState<Point | null>(null);
@@ -448,6 +556,7 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
 
   // Load main photo & precompute luminance buffer ONCE for ultra-fast opaque normalized shading
   useEffect(() => {
+    lastMagicSeedRef.current = null;
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
@@ -916,23 +1025,26 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
       }
     }
 
-    // 2. Smart One-Click Surface Wrap (Magic Wand)
+    // 2. Smart One-Click Surface Wrap (Architectural Edge-Locked Magic Wand)
     if (toolMode === 'magic') {
       if (!loadedImage) return;
       const magicMask = computeSmartMask(loadedImage, pt.x, pt.y, magicTolerance);
       if (selectedZone) {
+        const nextIndex = selectedZone.magicMasks.length;
         setZones((prev) =>
           prev.map((z) =>
             z.id === selectedZone.id ? { ...z, magicMasks: [...z.magicMasks, magicMask] } : z
           )
         );
-        onToast(`[${selectedZone.label}]에 클릭한 면을 추가해 ${selectedZone.filmCode} 필름을 입혔습니다!`);
+        lastMagicSeedRef.current = { zoneId: selectedZone.id, maskIndex: nextIndex, x: pt.x, y: pt.y };
+        onToast(`[${selectedZone.label}]에 경계선을 맞춰 필름을 입혔습니다! 위 인식 범위 슬라이더로 실시간 미세 조정 가능합니다.`);
       } else {
         const newZone = createEmptyZone(`시공 영역 ${zones.length + 1}`, activeFilmCode);
         newZone.magicMasks = [magicMask];
         setZones((prev) => [...prev, newZone]);
         setSelectedZoneId(newZone.id);
-        onToast(`클릭한 면에 ${activeFilmCode} 필름이 입혀졌습니다! 다른 면도 계속 클릭해 추가할 수 있어요.`);
+        lastMagicSeedRef.current = { zoneId: newZone.id, maskIndex: 0, x: pt.x, y: pt.y };
+        onToast(`클릭한 면의 경계선을 인식해 ${activeFilmCode} 필름을 입혔습니다! 범위가 넓거나 좁으면 위 슬라이더를 움직여 보세요.`);
       }
       return;
     }
@@ -1096,6 +1208,7 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
         return;
       }
       if (toolMode === 'magic' && selectedZone.magicMasks.length > 0) {
+        lastMagicSeedRef.current = null;
         setZones((prev) =>
           prev.map((z) => (z.id === selectedZone.id ? { ...z, magicMasks: z.magicMasks.slice(0, -1) } : z))
         );
@@ -1569,16 +1682,32 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
                 ) : toolMode === 'magic' ? (
                   <div className="flex flex-wrap items-center justify-between gap-3 w-full">
                     <span className="break-keep">
-                      <strong>스마트 원클릭:</strong> 문·싱크대·가구 표면을 <strong>클릭(터치)</strong>하면 해당 면을 자동 인식해 필름으로 완전히 덮어줍니다!
+                      <strong>스마트 원클릭:</strong> 문·싱크대·가구의 경계선(문틀·틈새)을 인식해 해당 면만 입혀줍니다. 벽과 색이 거의 같다면 슬라이더를 낮추거나 <strong>[모서리 지정]</strong>을 써보세요!
                     </span>
                     <div className="flex items-center gap-2 shrink-0">
                       <span className="font-bold">인식 범위</span>
                       <input
                         type="range"
-                        min={14}
-                        max={68}
+                        min={6}
+                        max={45}
                         value={magicTolerance}
-                        onChange={(e) => setMagicTolerance(Number(e.target.value))}
+                        onChange={(e) => {
+                          const nextTol = Number(e.target.value);
+                          setMagicTolerance(nextTol);
+                          const seed = lastMagicSeedRef.current;
+                          if (seed && loadedImage) {
+                            const updatedMask = computeSmartMask(loadedImage, seed.x, seed.y, nextTol);
+                            setZones((prev) =>
+                              prev.map((z) => {
+                                if (z.id !== seed.zoneId || !z.magicMasks[seed.maskIndex]) return z;
+                                const nextMasks = z.magicMasks.map((m, i) =>
+                                  i === seed.maskIndex ? updatedMask : m
+                                );
+                                return { ...z, magicMasks: nextMasks };
+                              })
+                            );
+                          }
+                        }}
                         className="w-24 accent-amber-horang"
                       />
                       <span className="font-bold text-amber-deep w-7 text-right">{magicTolerance}</span>
