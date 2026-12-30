@@ -1508,6 +1508,16 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
 
       {/* Main Studio Workspace */}
       <section className="max-w-7xl mx-auto px-4 sm:px-8 py-7 sm:py-10">
+        {/* Red Reference Notice Banner */}
+        <div
+          role="note"
+          className="mb-4 px-4 py-3 rounded-2xl bg-red-50/90 border border-red-200 text-center"
+        >
+          <p className="text-xs sm:text-sm font-bold text-red-600 break-keep">
+            ※ 해당 스타일링은 실제와 완전히 동일하지 않으니 느낌만 참고해주세요!!!
+          </p>
+        </div>
+
         {/* Sample Presets Quick Switcher */}
         <div className="flex flex-wrap items-center justify-between gap-3 mb-5 bg-white p-3 sm:p-4 rounded-2xl border border-ink-line">
           <div className="flex flex-wrap items-center gap-2">
