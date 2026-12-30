@@ -1,0 +1,220 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    font-family: "Noto Sans KR", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+
+  body {
+    background-color: #FAF7F0;
+    color: #18181B;
+    overflow-x: hidden;
+  }
+}
+
+/* ========================================================================= */
+/* HORANG FILM EDITORIAL MOTION & ARCHITECTURAL PATTERNS                     */
+/* ========================================================================= */
+
+/* 1. Top Scroll Progress Bar */
+.scroll-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  height: 3px;
+  background: linear-gradient(90deg, #FFFFFF 0%, #F2EDD5 50%, #B87B25 100%);
+  z-index: 100;
+  transition: width 0.08s linear;
+}
+
+/* 2. Staggered Masked Typography Reveal */
+.mask-line {
+  overflow: hidden;
+  display: block;
+}
+.mask-text {
+  display: block;
+  transform: translateY(110%);
+  opacity: 0;
+}
+.hero-ready .mask-text {
+  animation: maskSlideUp 0.95s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.mask-delay-1 { animation-delay: 0.12s; }
+.mask-delay-2 { animation-delay: 0.26s; }
+.mask-delay-3 { animation-delay: 0.42s; }
+.mask-delay-4 { animation-delay: 0.56s; }
+
+@keyframes maskSlideUp {
+  0% { transform: translateY(110%); opacity: 0; }
+  100% { transform: translateY(0%); opacity: 1; }
+}
+
+/* 3. Fullscreen Logo Drawing Intro Overlay */
+.intro-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background-color: #DC993B;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.16) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.16) 1px, transparent 1px),
+    linear-gradient(145deg, #E5A94C 0%, #DC993B 55%, #CC8A2C 100%);
+  background-size: 64px 64px, 64px 64px, 100% 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-bottom: 4px solid #FFFDF8;
+  transform: translateY(0%);
+  transition: transform 0.85s cubic-bezier(0.77, 0, 0.175, 1), visibility 0.85s;
+  overflow: hidden;
+}
+
+.intro-overlay.is-lifting {
+  transform: translateY(-100%);
+  pointer-events: none;
+}
+
+.intro-overlay.is-hidden {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.intro-stroke {
+  fill: transparent;
+  stroke-dasharray: 500;
+  stroke-dashoffset: 500;
+}
+
+.intro-overlay.is-playing .draw-head {
+  animation: drawPath 0.95s cubic-bezier(0.45, 0, 0.25, 1) 0.1s forwards;
+}
+.intro-overlay.is-playing .draw-ears {
+  animation: drawPath 0.7s cubic-bezier(0.45, 0, 0.25, 1) 0.25s forwards;
+}
+.intro-overlay.is-playing .draw-wang {
+  animation: drawPath 0.65s cubic-bezier(0.45, 0, 0.25, 1) 0.6s forwards;
+}
+.intro-overlay.is-playing .draw-face {
+  animation: drawPath 0.6s cubic-bezier(0.45, 0, 0.25, 1) 0.85s forwards;
+}
+.intro-overlay.is-playing .draw-whiskers {
+  animation: drawPath 0.55s cubic-bezier(0.45, 0, 0.25, 1) 1.0s forwards;
+}
+
+@keyframes drawPath {
+  to { stroke-dashoffset: 0; }
+}
+
+.intro-fill-layer {
+  opacity: 0;
+}
+.intro-overlay.is-playing .intro-fill-layer {
+  animation: fadeFillIn 0.7s cubic-bezier(0.22, 1, 0.36, 1) 1.3s forwards;
+}
+.intro-overlay.is-playing .intro-badge-glow {
+  animation: badgeGlowIn 0.85s cubic-bezier(0.22, 1, 0.36, 1) 1.35s forwards;
+}
+
+@keyframes fadeFillIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes badgeGlowIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.92);
+    box-shadow: 0 0 0 rgba(255, 253, 248, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    box-shadow: 0 20px 64px rgba(255, 253, 248, 0.35);
+  }
+}
+
+.intro-word-mask {
+  overflow: hidden;
+}
+.intro-word-inner {
+  display: block;
+  transform: translateY(115%);
+  opacity: 0;
+}
+.intro-overlay.is-playing .intro-word-1 {
+  animation: maskSlideUp 0.75s cubic-bezier(0.16, 1, 0.3, 1) 1.75s forwards;
+}
+.intro-overlay.is-playing .intro-word-2 {
+  animation: maskSlideUp 0.75s cubic-bezier(0.16, 1, 0.3, 1) 1.95s forwards;
+}
+
+/* 4. Infinite Seamless Kinetic Marquee */
+.marquee-track {
+  display: flex;
+  width: max-content;
+  animation: marqueeScroll 28s linear infinite;
+}
+.marquee-wrapper:hover .marquee-track {
+  animation-play-state: paused;
+}
+@keyframes marqueeScroll {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+.text-outline-ivory {
+  -webkit-text-stroke: 1.3px rgba(255, 253, 248, 0.92);
+  color: transparent;
+}
+
+/* 5. Floating Ambient & Scroll Down Indicator */
+@keyframes floatSlow {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-10px); }
+}
+.animate-float {
+  animation: floatSlow 5.5s ease-in-out infinite;
+}
+
+@keyframes scrollDrop {
+  0% { transform: translateY(-100%); opacity: 0; }
+  40% { opacity: 1; }
+  100% { transform: translateY(200%); opacity: 0; }
+}
+.scroll-line-dot {
+  animation: scrollDrop 1.8s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+}
+
+/* 6. Warm Tiger-Yellow Background & Subtle Ivory Architectural Grid */
+.hero-amber-bg {
+  background: linear-gradient(135deg, #E7AC54 0%, #DC993B 48%, #CD8B2E 100%);
+}
+.hero-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(255, 253, 248, 0.16) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 253, 248, 0.16) 1px, transparent 1px);
+  background-size: 64px 64px;
+}
+
+/* Smooth SVG Color Transition */
+.sim-transition {
+  transition: fill 0.55s cubic-bezier(0.22, 1, 0.36, 1), stroke 0.55s ease;
+}
+
+/* Custom sleek scrollbar */
+.horang-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.horang-scroll::-webkit-scrollbar-track {
+  background: #FAF7F0;
+  border-radius: 999px;
+}
+.horang-scroll::-webkit-scrollbar-thumb {
+  background: #DC993B;
+  border-radius: 999px;
+}
