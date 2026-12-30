@@ -1,14 +1,20 @@
-import type { CloudflareConfig } from "cf/config";
+import { bindings, defineConfig } from 'cf/config';
 
-export default {
+export default defineConfig({
   worker: {
-    "name": "horangfilm",
-    "compatibilityDate": "2026-12-17",
-    "observability": {
-      "enabled": true
+    name: 'horangfilm',
+    entrypoint: './worker/index.ts',
+    compatibilityDate: '2026-12-17',
+    observability: {
+      enabled: true,
     },
-    "assets": {
-      "notFoundHandling": "single-page-application"
-    }
-  }
-} satisfies CloudflareConfig;
+    assets: {
+      notFoundHandling: 'single-page-application',
+      runWorkerFirst: ['/api/*', '/share/*'],
+    },
+    env: {
+      ASSETS: bindings.assets(),
+      CONSULT_KV: bindings.kv(),
+    },
+  },
+});

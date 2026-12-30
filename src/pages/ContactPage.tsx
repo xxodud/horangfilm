@@ -4,27 +4,39 @@ import {
   Camera,
   Check,
   Clock,
-  Copy,
   CreditCard,
   ExternalLink,
+  Loader2,
   MapPin,
   MessageCircle,
+  QrCode,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { COMPANY_INFO, CONSTRUCTION_PARTS, SOCIAL_LINKS, SPACE_TYPES } from '../data/brand';
+import {
+  buildConsultKakaoMessage,
+  ConsultPayload,
+  copyToClipboardSafe,
+  createConsultShare,
+  isMobileDevice,
+} from '../utils/consultHandoff';
+import { KakaoQrModalData } from '../components/KakaoQrModal';
 
 interface ContactPageProps {
   onToast: (msg: string) => void;
+  onOpenKakaoQr: (data: KakaoQrModalData) => void;
 }
 
-export const ContactPage: React.FC<ContactPageProps> = ({ onToast }) => {
+export const ContactPage: React.FC<ContactPageProps> = ({ onToast, onOpenKakaoQr }) => {
   const [spaceType, setSpaceType] = useState<string>(SPACE_TYPES[0]);
   const [parts, setParts] = useState<string[]>(['주방 · 싱크대']);
   const [area, setArea] = useState('');
   const [name, setName] = useState('');
   const [memo, setMemo] = useState('');
-  const [copiedPreview, setCopiedPreview] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const isMobile = isMobileDevice();
 
   const togglePart = (part: string) => {
     setParts((prev) =>
@@ -32,35 +44,50 @@ export const ContactPage: React.FC<ContactPageProps> = ({ onToast }) => {
     );
   };
 
-  const buildMessage = () =>
-    [
-      '[호랑필름 오픈카톡 시공 견적 문의]',
-      `• 공간 유형: ${spaceType}`,
-      `• 시공 희망 부위: ${parts.join(', ')}`,
-      `• 지역 및 평형대: ${area.trim() || '미입력'}`,
-      `• 성함: ${name.trim() || '고객님'}`,
-      memo.trim() ? `• 상세 요청사항: ${memo.trim()}` : null,
-      '',
-      '안녕하세요! 위 내용으로 호랑필름 무료 견적 상담 요청드립니다.',
-    ]
-      .filter(Boolean)
-      .join('\n');
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
 
-  const copyText = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      // Fallback ignored if clipboard blocked
+    const payload: ConsultPayload = {
+      type: 'quote',
+      spaceType,
+      parts,
+      area: area.trim(),
+      name: name.trim(),
+      memo: memo.trim(),
+    };
+
+    const share = await createConsultShare(payload);
+    const msg = buildConsultKakaoMessage(payload, share?.shareUrl);
+    await copyToClipboardSafe(msg);
+    setSubmitting(false);
+
+    if (isMobile) {
+      onToast('문의 내용이 복사되었습니다! 열리는 오픈카톡에 바로 붙여넣기 해주세요.');
+      window.open(SOCIAL_LINKS.kakao, '_blank', 'noopener,noreferrer');
+    } else {
+      onOpenKakaoQr({
+        title: '작성한 상담 문의를 휴대폰으로 이어받기',
+        subtitle:
+          '휴대폰 카메라로 QR코드를 스캔하면 방금 작성하신 시공 희망 부위·지역·요청사항이 휴대폰에 그대로 열리며, 버튼 한 번으로 오픈카톡에 바로 전송됩니다.',
+        qrUrl: share?.shareUrl || SOCIAL_LINKS.kakao,
+        sharePath: share?.sharePath || null,
+        message: msg,
+      });
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const msg = buildMessage();
-    setCopiedPreview(msg);
-    await copyText(msg);
-    onToast('문의 내용이 복사되었습니다! 열리는 오픈카톡에 바로 붙여넣기 해주세요.');
-    window.open(SOCIAL_LINKS.kakao, '_blank', 'noopener,noreferrer');
+  const handleDirectKakaoClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!isMobile) {
+      e.preventDefault();
+      onOpenKakaoQr({
+        title: '호랑필름 오픈카톡 QR 연결',
+        subtitle:
+          'PC에서는 휴대폰 카메라로 QR코드를 스캔하시면 카카오톡 앱에서 호랑필름 1:1 오픈채팅이 바로 열립니다.',
+        qrUrl: SOCIAL_LINKS.kakao,
+      });
+    }
   };
 
   return (
@@ -77,7 +104,7 @@ export const ContactPage: React.FC<ContactPageProps> = ({ onToast }) => {
           </h1>
           <p className="text-sm sm:text-base text-white/95 max-w-2xl leading-relaxed break-keep">
             복잡한 절차 없이 카카오톡 오픈채팅으로 가장 빠르게 상담해 드립니다.
-            아래 항목을 선택하면 상담 메시지가 자동 작성되어 바로 오픈카톡으로 연결됩니다.
+            모바일에서는 오픈카톡이 바로 열리고, PC에서는 작성한 문의 내용을 QR코드로 휴대폰에 그대로 이어받을 수 있습니다.
           </p>
         </div>
       </section>
@@ -102,7 +129,6 @@ export const ContactPage: React.FC<ContactPageProps> = ({ onToast }) => {
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-6">
-              {/* Space Type */}
               <div>
                 <label className="block text-sm font-bold text-ink-charcoal mb-2.5">1. 공간 유형</label>
                 <div className="flex flex-wrap gap-2.5">
@@ -126,7 +152,6 @@ export const ContactPage: React.FC<ContactPageProps> = ({ onToast }) => {
                 </div>
               </div>
 
-              {/* Construction Parts including 가구 */}
               <div>
                 <label className="block text-sm font-bold text-ink-charcoal mb-2.5">
                   2. 시공 희망 부위 <span className="text-xs font-normal text-ink-muted">(중복 선택 가능)</span>
@@ -153,7 +178,6 @@ export const ContactPage: React.FC<ContactPageProps> = ({ onToast }) => {
                 </div>
               </div>
 
-              {/* Area */}
               <div>
                 <label htmlFor="contact-area" className="block text-sm font-bold text-ink-charcoal mb-2">
                   3. 지역 및 평형대
@@ -169,7 +193,6 @@ export const ContactPage: React.FC<ContactPageProps> = ({ onToast }) => {
                 />
               </div>
 
-              {/* Name */}
               <div>
                 <label htmlFor="contact-name" className="block text-sm font-bold text-ink-charcoal mb-2">
                   4. 성함 (또는 닉네임)
@@ -185,7 +208,6 @@ export const ContactPage: React.FC<ContactPageProps> = ({ onToast }) => {
                 />
               </div>
 
-              {/* Memo */}
               <div>
                 <label htmlFor="contact-memo" className="block text-sm font-bold text-ink-charcoal mb-2">
                   5. 희망 컬러 · 가구 상세 · 시공 희망일 <span className="text-xs font-normal text-ink-muted">(선택)</span>
@@ -202,42 +224,32 @@ export const ContactPage: React.FC<ContactPageProps> = ({ onToast }) => {
 
               <button
                 type="submit"
-                className="w-full py-4 rounded-2xl bg-[#FEE500] hover:bg-[#F5DC00] text-[#181600] font-extrabold text-sm sm:text-base transition-all shadow-md hover:-translate-y-0.5 flex items-center justify-center gap-2 border border-[#E5CC00]"
+                disabled={submitting}
+                className="w-full py-4 rounded-2xl bg-[#FEE500] hover:bg-[#F5DC00] disabled:opacity-60 text-[#181600] font-extrabold text-sm sm:text-base transition-all shadow-md hover:-translate-y-0.5 flex items-center justify-center gap-2 border border-[#E5CC00]"
               >
-                <MessageCircle className="w-5 h-5 fill-current" />
-                <span>작성 내용 복사 &amp; 오픈카톡으로 바로 상담하기</span>
-                <ExternalLink className="w-4 h-4" />
+                {submitting ? (
+                  <>
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                    <span>상담 시안 생성 중...</span>
+                  </>
+                ) : isMobile ? (
+                  <>
+                    <MessageCircle className="w-5 h-5 fill-current" />
+                    <span>작성 내용 복사 &amp; 오픈카톡 바로 상담하기</span>
+                    <ExternalLink className="w-4 h-4" />
+                  </>
+                ) : (
+                  <>
+                    <QrCode className="w-5 h-5" />
+                    <span>QR코드로 휴대폰 오픈카톡에 그대로 전송하기</span>
+                  </>
+                )}
               </button>
             </form>
-
-            {copiedPreview && (
-              <div className="mt-6 p-5 rounded-2xl bg-amber-soft border border-amber-horang/50">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-bold text-amber-deep">
-                    ✓ 클립보드에 자동 복사되었습니다 — 오픈카톡에 붙여넣어 주세요!
-                  </span>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await copyText(copiedPreview);
-                      onToast('상담 메시지를 다시 복사했습니다!');
-                    }}
-                    className="inline-flex items-center gap-1 text-xs font-bold text-amber-dark hover:text-ink-charcoal"
-                  >
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>다시 복사</span>
-                  </button>
-                </div>
-                <pre className="text-xs text-ink-charcoal whitespace-pre-wrap font-sans leading-relaxed bg-white rounded-xl p-3.5 border border-ink-line">
-                  {copiedPreview}
-                </pre>
-              </div>
-            )}
           </div>
 
           {/* Right: Consultation Info & Self-Styling Shortcut */}
           <div className="lg:col-span-5 space-y-6">
-            {/* Direct OpenChat Card */}
             <div className="rounded-3xl p-6 sm:p-7 bg-ink-charcoal text-cream-ivory border-2 border-amber-horang/40 shadow-xl">
               <span className="inline-block px-3 py-1 rounded-full bg-[#FEE500] text-[#181600] text-xs font-extrabold mb-3">
                 평균 5분 내 로켓응답
@@ -253,15 +265,24 @@ export const ContactPage: React.FC<ContactPageProps> = ({ onToast }) => {
                 href={SOCIAL_LINKS.kakao}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={handleDirectKakaoClick}
                 className="w-full py-3.5 rounded-xl bg-[#FEE500] hover:bg-white text-[#181600] font-extrabold text-sm flex items-center justify-center gap-2 transition-colors"
               >
-                <MessageCircle className="w-4 h-4 fill-current" />
-                <span>호랑필름 오픈카톡 바로 열기</span>
-                <ExternalLink className="w-3.5 h-3.5" />
+                {isMobile ? (
+                  <>
+                    <MessageCircle className="w-4 h-4 fill-current" />
+                    <span>호랑필름 오픈카톡 바로 열기</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </>
+                ) : (
+                  <>
+                    <QrCode className="w-4 h-4" />
+                    <span>오픈카톡 QR코드 띄우기</span>
+                  </>
+                )}
               </a>
             </div>
 
-            {/* Self-Styling Tip Card */}
             <div className="rounded-3xl p-6 bg-amber-soft border border-amber-horang/40">
               <div className="flex items-start gap-3 mb-3">
                 <div className="w-10 h-10 rounded-xl bg-amber-horang text-white flex items-center justify-center shrink-0">
@@ -273,7 +294,7 @@ export const ContactPage: React.FC<ContactPageProps> = ({ onToast }) => {
                   </h3>
                   <p className="text-xs text-ink-slate mt-1 leading-relaxed break-keep">
                     셀프 스타일링에서 내 공간 사진을 찍고 원하는 KCC 필름을 적용한 뒤,
-                    오픈카톡으로 바로 전송하실 수 있습니다.
+                    PC에서는 QR코드로, 모바일에서는 바로 오픈카톡으로 전송하실 수 있습니다.
                   </p>
                 </div>
               </div>
@@ -286,7 +307,6 @@ export const ContactPage: React.FC<ContactPageProps> = ({ onToast }) => {
               </Link>
             </div>
 
-            {/* Business Info Card */}
             <div className="rounded-3xl p-6 bg-white border border-ink-line space-y-4 text-sm">
               <h3 className="font-bold text-ink-charcoal pb-3 border-b border-ink-line">호랑필름 상담 안내</h3>
               <div className="flex items-start gap-3">

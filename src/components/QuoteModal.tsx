@@ -1,21 +1,36 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, ExternalLink, MessageCircle, X } from 'lucide-react';
+import { Check, Loader2, MessageCircle, QrCode, X } from 'lucide-react';
 import { CONSTRUCTION_PARTS, SOCIAL_LINKS, SPACE_TYPES } from '../data/brand';
+import {
+  buildConsultKakaoMessage,
+  ConsultPayload,
+  copyToClipboardSafe,
+  createConsultShare,
+  isMobileDevice,
+} from '../utils/consultHandoff';
+import { KakaoQrModalData } from './KakaoQrModal';
 
 interface QuoteModalProps {
   open: boolean;
   onClose: () => void;
   onToast: (msg: string) => void;
+  onOpenKakaoQr: (data: KakaoQrModalData) => void;
   initialPart?: string;
 }
 
-export const QuoteModal: React.FC<QuoteModalProps> = ({ open, onClose, onToast, initialPart }) => {
+export const QuoteModal: React.FC<QuoteModalProps> = ({
+  open,
+  onClose,
+  onToast,
+  onOpenKakaoQr,
+  initialPart,
+}) => {
   const [spaceType, setSpaceType] = useState<string>(SPACE_TYPES[0]);
   const [parts, setParts] = useState<string[]>(['주방 · 싱크대']);
   const [area, setArea] = useState('');
   const [name, setName] = useState('');
   const [memo, setMemo] = useState('');
-  const [sentMessage, setSentMessage] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (initialPart && CONSTRUCTION_PARTS.includes(initialPart as (typeof CONSTRUCTION_PARTS)[number])) {
@@ -38,43 +53,48 @@ export const QuoteModal: React.FC<QuoteModalProps> = ({ open, onClose, onToast, 
 
   if (!open) return null;
 
+  const isMobile = isMobileDevice();
+
   const togglePart = (part: string) => {
     setParts((prev) =>
       prev.includes(part) ? (prev.length > 1 ? prev.filter((p) => p !== part) : prev) : [...prev, part]
     );
   };
 
-  const buildKakaoText = () => {
-    return [
-      '[호랑필름 오픈카톡 간편 견적 문의]',
-      `• 공간 유형: ${spaceType}`,
-      `• 시공 희망 부위: ${parts.join(', ')}`,
-      `• 지역 및 평형대: ${area.trim() || '미입력'}`,
-      `• 성함: ${name.trim() || '고객님'}`,
-      memo.trim() ? `• 추가 요청사항: ${memo.trim()}` : null,
-      '',
-      '안녕하세요! 위 내용으로 인테리어 필름 시공 견적 상담 부탁드립니다.',
-    ]
-      .filter(Boolean)
-      .join('\n');
-  };
-
-  const copyToClipboard = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const message = buildKakaoText();
-    setSentMessage(message);
-    await copyToClipboard(message);
-    onToast('상담 내용이 복사되었습니다! 오픈카톡 채팅방에 바로 붙여넣어 주세요.');
-    window.open(SOCIAL_LINKS.kakao, '_blank', 'noopener,noreferrer');
+    if (submitting) return;
+    setSubmitting(true);
+
+    const payload: ConsultPayload = {
+      type: 'quote',
+      spaceType,
+      parts,
+      area: area.trim(),
+      name: name.trim(),
+      memo: memo.trim(),
+    };
+
+    const share = await createConsultShare(payload);
+    const message = buildConsultKakaoMessage(payload, share?.shareUrl);
+    await copyToClipboardSafe(message);
+    setSubmitting(false);
+
+    if (isMobile) {
+      onToast('문의 내용이 복사되었습니다! 열리는 오픈카톡에 바로 붙여넣어 주세요.');
+      onClose();
+      window.open(SOCIAL_LINKS.kakao, '_blank', 'noopener,noreferrer');
+    } else {
+      onClose();
+      onOpenKakaoQr({
+        title: '작성한 견적 문의를 휴대폰으로 이어받기',
+        subtitle:
+          '휴대폰 카메라로 QR코드를 스캔하면 지금 작성하신 공간 유형·시공 부위·지역 정보가 휴대폰에 그대로 열리고, 버튼 한 번으로 오픈카톡에 바로 전송할 수 있습니다.',
+        qrUrl: share?.shareUrl || SOCIAL_LINKS.kakao,
+        sharePath: share?.sharePath || null,
+        message,
+      });
+    }
   };
 
   return (
@@ -104,11 +124,12 @@ export const QuoteModal: React.FC<QuoteModalProps> = ({ open, onClose, onToast, 
           호랑필름 오픈카톡 간편 견적
         </h3>
         <p className="text-xs sm:text-sm text-ink-slate mb-6 break-keep">
-          선택하신 내용을 자동으로 정리해 오픈카톡으로 바로 연결해 드립니다. (평균 5분 내 응답)
+          {isMobile
+            ? '선택하신 내용을 자동으로 정리해 오픈카톡으로 바로 연결해 드립니다. (평균 5분 내 응답)'
+            : '작성하신 문의 내용을 QR코드로 휴대폰에 그대로 이어받아 오픈카톡으로 바로 전송할 수 있습니다.'}
         </p>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          {/* Space Type */}
           <div>
             <label className="block text-xs font-bold text-ink-charcoal mb-1.5">공간 유형</label>
             <div className="flex flex-wrap gap-2">
@@ -132,7 +153,6 @@ export const QuoteModal: React.FC<QuoteModalProps> = ({ open, onClose, onToast, 
             </div>
           </div>
 
-          {/* Construction Parts (includes 가구!) */}
           <div>
             <label className="block text-xs font-bold text-ink-charcoal mb-1.5">
               시공 희망 부위 <span className="text-ink-muted font-normal">(중복 선택)</span>
@@ -159,7 +179,6 @@ export const QuoteModal: React.FC<QuoteModalProps> = ({ open, onClose, onToast, 
             </div>
           </div>
 
-          {/* Area */}
           <div>
             <label htmlFor="qm-area" className="block text-xs font-bold text-ink-charcoal mb-1.5">
               지역 및 평형대
@@ -175,7 +194,6 @@ export const QuoteModal: React.FC<QuoteModalProps> = ({ open, onClose, onToast, 
             />
           </div>
 
-          {/* Name */}
           <div>
             <label htmlFor="qm-name" className="block text-xs font-bold text-ink-charcoal mb-1.5">
               성함 (또는 닉네임)
@@ -191,7 +209,6 @@ export const QuoteModal: React.FC<QuoteModalProps> = ({ open, onClose, onToast, 
             />
           </div>
 
-          {/* Memo */}
           <div>
             <label htmlFor="qm-memo" className="block text-xs font-bold text-ink-charcoal mb-1.5">
               희망 일정 · 컬러 · 가구 상세 (선택)
@@ -208,44 +225,27 @@ export const QuoteModal: React.FC<QuoteModalProps> = ({ open, onClose, onToast, 
 
           <button
             type="submit"
-            className="w-full py-3.5 rounded-xl bg-[#FEE500] hover:bg-[#F5DC00] text-[#181600] font-extrabold text-sm transition-all shadow-md flex items-center justify-center gap-2 border border-[#E5CC00]"
+            disabled={submitting}
+            className="w-full py-3.5 rounded-xl bg-[#FEE500] hover:bg-[#F5DC00] disabled:opacity-60 text-[#181600] font-extrabold text-sm transition-all shadow-md flex items-center justify-center gap-2 border border-[#E5CC00]"
           >
-            <MessageCircle className="w-4 h-4 fill-current" />
-            <span>내용 복사 후 오픈카톡으로 바로 문의하기</span>
-            <ExternalLink className="w-3.5 h-3.5" />
+            {submitting ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>상담 시안 생성 중...</span>
+              </>
+            ) : isMobile ? (
+              <>
+                <MessageCircle className="w-4 h-4 fill-current" />
+                <span>내용 복사 후 오픈카톡 바로 열기</span>
+              </>
+            ) : (
+              <>
+                <QrCode className="w-4 h-4" />
+                <span>QR코드로 휴대폰 오픈카톡 이어받기</span>
+              </>
+            )}
           </button>
         </form>
-
-        {sentMessage && (
-          <div className="mt-5 p-4 rounded-2xl bg-amber-soft border border-amber-horang/40">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-bold text-amber-deep">복사된 오픈카톡 상담 메시지</span>
-              <button
-                type="button"
-                onClick={async () => {
-                  await copyToClipboard(sentMessage);
-                  onToast('상담 메시지를 다시 복사했습니다!');
-                }}
-                className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-dark hover:text-ink-charcoal"
-              >
-                <Copy className="w-3 h-3" />
-                <span>다시 복사</span>
-              </button>
-            </div>
-            <pre className="text-xs text-ink-charcoal whitespace-pre-wrap font-sans leading-relaxed bg-white/80 rounded-xl p-3 border border-ink-line">
-              {sentMessage}
-            </pre>
-            <a
-              href={SOCIAL_LINKS.kakao}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="mt-3 w-full py-2.5 rounded-xl bg-ink-charcoal hover:bg-amber-dark text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
-            >
-              <span>오픈카톡 채팅방 다시 열기</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
-          </div>
-        )}
       </div>
     </div>
   );

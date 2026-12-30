@@ -9,10 +9,12 @@ import {
   ExternalLink,
   ImagePlus,
   Layers,
+  Loader2,
   MessageCircle,
   Paintbrush,
   Pentagon,
   Plus,
+  QrCode,
   RefreshCw,
   RotateCw,
   Search,
@@ -27,9 +29,18 @@ import {
 } from 'lucide-react';
 import { FilmCategory, FilmItem, KCC_FILMS } from '../data/films';
 import { SOCIAL_LINKS } from '../data/brand';
+import {
+  buildConsultKakaoMessage,
+  ConsultPayload,
+  copyToClipboardSafe,
+  createConsultShare,
+  isMobileDevice,
+} from '../utils/consultHandoff';
+import { KakaoQrModalData } from '../components/KakaoQrModal';
 
 interface SelfStylingPageProps {
   onToast: (msg: string) => void;
+  onOpenKakaoQr: (data: KakaoQrModalData) => void;
 }
 
 type ToolMode = 'magic' | 'polygon' | 'rect' | 'brush' | 'eraser';
@@ -463,7 +474,7 @@ function computeSmartMask(
   return { width: w, height: h, data: snapped };
 }
 
-export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => {
+export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast, onOpenKakaoQr }) => {
   const [searchParams] = useSearchParams();
   const initialFilmCode = searchParams.get('film');
 
@@ -525,6 +536,7 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
   const [consultArea, setConsultArea] = useState('');
   const [consultPart, setConsultPart] = useState('주방 · 싱크대');
   const [consultMemo, setConsultMemo] = useState('');
+  const [sendingConsult, setSendingConsult] = useState(false);
 
   // Refs & caches
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1375,28 +1387,39 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
     onToast('셀프 스타일링 이미지가 저장되었습니다!');
   };
 
-  const buildStylingKakaoMessage = () => {
-    const zoneLines =
+  const buildStylingPayload = (): ConsultPayload => {
+    const appliedFilms =
       zones.length > 0
         ? zones.map((z) => {
             const f = KCC_FILMS.find((item) => item.code === z.filmCode);
-            return `  - ${z.label}: ${z.filmCode}${f ? ` (${f.nameKo} / ${f.series})` : ''}`;
+            return {
+              label: z.label,
+              code: z.filmCode,
+              nameKo: f?.nameKo,
+              series: f?.series,
+            };
           })
-        : ['  - (선택 필름: ' + activeFilmCode + ')'];
+        : [
+            {
+              label: '선택 필름',
+              code: activeFilmCode,
+              nameKo: activeFilm.nameKo,
+              series: activeFilm.series,
+            },
+          ];
 
-    return [
-      '[호랑필름 셀프 스타일링 오픈카톡 상담]',
-      `• 시공 희망 부위: ${consultPart}`,
-      `• 지역 및 평형대: ${consultArea.trim() || '상담 시 안내 예정'}`,
-      '• 셀프 스타일링 적용 필름:',
-      ...zoneLines,
-      consultMemo.trim() ? `• 추가 메모: ${consultMemo.trim()}` : null,
-      '',
-      '방금 호랑필름 홈페이지에서 셀프 스타일링한 이미지를 저장했습니다. 사진 첨부드리오니 맞춤 견적 부탁드립니다!',
-    ]
-      .filter(Boolean)
-      .join('\n');
+    return {
+      type: 'styling',
+      parts: [consultPart],
+      area: consultArea.trim(),
+      memo: consultMemo.trim(),
+      appliedFilms,
+      imageDataUrl: exportPreviewUrl,
+    };
   };
+
+  const buildStylingKakaoMessage = (shareUrl?: string | null) =>
+    buildConsultKakaoMessage(buildStylingPayload(), shareUrl);
 
   const openKakaoConsultModal = () => {
     const preview = generateExportDataUrl();
@@ -1405,23 +1428,42 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
   };
 
   const handleSendToKakao = async () => {
-    if (exportPreviewUrl) {
-      const codes = Array.from(new Set(zones.map((z) => z.filmCode))).join('-') || 'preview';
-      const link = document.createElement('a');
-      link.download = `horang-styling-${codes}.png`;
-      link.href = exportPreviewUrl;
-      link.click();
-    }
+    if (sendingConsult) return;
+    setSendingConsult(true);
 
-    const msg = buildStylingKakaoMessage();
-    try {
-      await navigator.clipboard.writeText(msg);
-    } catch {
-      // ignore
-    }
+    const payload = buildStylingPayload();
+    const share = await createConsultShare(payload);
+    const msg = buildConsultKakaoMessage(payload, share?.shareUrl);
+    await copyToClipboardSafe(msg);
+    setSendingConsult(false);
 
-    onToast('스타일링 이미지 저장 & 필름 품번 복사 완료! 오픈카톡에 사진과 내용을 붙여넣어 주세요.');
-    window.open(SOCIAL_LINKS.kakao, '_blank', 'noopener,noreferrer');
+    const codes = Array.from(new Set(zones.map((z) => z.filmCode))).join('-') || 'preview';
+
+    if (isMobileDevice()) {
+      // On mobile: open Open KakaoTalk directly + save image for optional attachment
+      if (exportPreviewUrl) {
+        const link = document.createElement('a');
+        link.download = `horang-styling-${codes}.png`;
+        link.href = exportPreviewUrl;
+        link.click();
+      }
+      setKakaoModalOpen(false);
+      onToast('스타일링 시안 링크와 상담 내용이 복사되었습니다! 오픈카톡에 바로 붙여넣어 주세요.');
+      window.open(SOCIAL_LINKS.kakao, '_blank', 'noopener,noreferrer');
+    } else {
+      // On PC: show QR handoff modal carrying BOTH styled image AND written inquiry to phone!
+      setKakaoModalOpen(false);
+      onOpenKakaoQr({
+        title: '스타일링 시안 + 문의내용을 휴대폰으로 이어받기',
+        subtitle:
+          '휴대폰 카메라로 QR코드를 스캔하면 방금 완성한 스타일링 사진과 선택한 KCC 필름 품번·문의 내용이 휴대폰에 그대로 열리고, 1터치로 오픈카톡에 전송할 수 있습니다.',
+        qrUrl: share?.shareUrl || SOCIAL_LINKS.kakao,
+        sharePath: share?.sharePath || null,
+        message: msg,
+        previewImageUrl: exportPreviewUrl,
+        downloadFileName: `horang-styling-${codes}.png`,
+      });
+    }
   };
 
   const handleNativeShare = async () => {
@@ -2224,8 +2266,17 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
               스타일링 시안으로 오픈카톡 상담하기
             </h3>
             <p className="text-xs text-ink-slate mb-4 break-keep">
-              아래 버튼을 누르면 <strong>필름 품번이 표기된 완성 이미지가 자동 저장</strong>되고,
-              <strong> 상담 메시지가 클립보드에 복사</strong>된 뒤 호랑필름 오픈카톡이 바로 열립니다.
+              {isMobileDevice() ? (
+                <>
+                  아래 버튼을 누르면 <strong>시안 링크와 상담 내용이 자동 복사</strong>되고,
+                  호랑필름 <strong>오픈카톡이 바로 열립니다.</strong>
+                </>
+              ) : (
+                <>
+                  아래 버튼을 누르면 <strong>스타일링 이미지와 문의 내용이 담긴 전용 QR코드</strong>가
+                  생성되어 휴대폰으로 그대로 이어받아 오픈카톡으로 전송할 수 있습니다.
+                </>
+              )}
             </p>
 
             {exportPreviewUrl && (
@@ -2286,12 +2337,27 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
             <div className="space-y-2.5">
               <button
                 type="button"
+                disabled={sendingConsult}
                 onClick={handleSendToKakao}
-                className="w-full py-3.5 rounded-xl bg-[#FEE500] hover:bg-[#F5DC00] text-[#181600] font-extrabold text-sm shadow-md flex items-center justify-center gap-2 border border-[#E5CC00] transition-all"
+                className="w-full py-3.5 rounded-xl bg-[#FEE500] hover:bg-[#F5DC00] disabled:opacity-60 text-[#181600] font-extrabold text-sm shadow-md flex items-center justify-center gap-2 border border-[#E5CC00] transition-all"
               >
-                <MessageCircle className="w-4 h-4 fill-current" />
-                <span>시안 저장 + 내용 복사 후 오픈카톡 열기</span>
-                <ExternalLink className="w-4 h-4" />
+                {sendingConsult ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>스타일링 시안 생성 중...</span>
+                  </>
+                ) : isMobileDevice() ? (
+                  <>
+                    <MessageCircle className="w-4 h-4 fill-current" />
+                    <span>시안 복사 후 오픈카톡 바로 열기</span>
+                    <ExternalLink className="w-4 h-4" />
+                  </>
+                ) : (
+                  <>
+                    <QrCode className="w-4 h-4" />
+                    <span>QR코드로 휴대폰 오픈카톡에 그대로 전송하기</span>
+                  </>
+                )}
               </button>
 
               <div className="grid grid-cols-2 gap-2">

@@ -5,12 +5,14 @@ import { Footer } from './components/Footer';
 import { IntroOverlay } from './components/IntroOverlay';
 import { FloatingSocialDock } from './components/FloatingSocialDock';
 import { QuoteModal } from './components/QuoteModal';
+import { KakaoQrModal, KakaoQrModalData } from './components/KakaoQrModal';
 import { Toast } from './components/Toast';
 import { HomePage } from './pages/HomePage';
 import { StoryPage } from './pages/StoryPage';
 import { PortfolioPage } from './pages/PortfolioPage';
 import { SelfStylingPage } from './pages/SelfStylingPage';
 import { ContactPage } from './pages/ContactPage';
+import { SharePage } from './pages/SharePage';
 
 const ScrollToTop: React.FC = () => {
   const { pathname } = useLocation();
@@ -23,12 +25,12 @@ const ScrollToTop: React.FC = () => {
 const AppShell: React.FC = () => {
   const location = useLocation();
   const [introTrigger, setIntroTrigger] = useState<number>(() => {
-    // Play intro splash on first entry to Home page
     return window.location.pathname === '/' ? 1 : 0;
   });
   const [heroReady, setHeroReady] = useState<boolean>(() => window.location.pathname !== '/');
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quotePart, setQuotePart] = useState<string | undefined>(undefined);
+  const [kakaoQrData, setKakaoQrData] = useState<KakaoQrModalData | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -74,21 +76,30 @@ const AppShell: React.FC = () => {
           <Route path="/" element={<HomePage heroReady={heroReady} onOpenQuote={handleOpenQuote} />} />
           <Route path="/story" element={<StoryPage onOpenQuote={handleOpenQuote} />} />
           <Route path="/portfolio" element={<PortfolioPage onOpenQuote={handleOpenQuote} />} />
-          <Route path="/styling" element={<SelfStylingPage onToast={showToast} />} />
-          <Route path="/contact" element={<ContactPage onToast={showToast} />} />
+          <Route
+            path="/styling"
+            element={<SelfStylingPage onToast={showToast} onOpenKakaoQr={setKakaoQrData} />}
+          />
+          <Route
+            path="/contact"
+            element={<ContactPage onToast={showToast} onOpenKakaoQr={setKakaoQrData} />}
+          />
+          <Route path="/share/:id" element={<SharePage onToast={showToast} />} />
           <Route path="*" element={<HomePage heroReady={true} onOpenQuote={handleOpenQuote} />} />
         </Routes>
       </main>
 
       <Footer onReplayIntro={handleReplayIntro} />
-      <FloatingSocialDock />
+      <FloatingSocialDock onOpenKakaoQr={setKakaoQrData} />
 
       <QuoteModal
         open={quoteOpen}
         onClose={() => setQuoteOpen(false)}
         onToast={showToast}
+        onOpenKakaoQr={setKakaoQrData}
         initialPart={quotePart}
       />
+      <KakaoQrModal data={kakaoQrData} onClose={() => setKakaoQrData(null)} onToast={showToast} />
       <Toast message={toastMsg} />
     </div>
   );
