@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   Download,
+  Eraser,
   ExternalLink,
   ImagePlus,
   Layers,
@@ -21,6 +22,7 @@ import {
   Square,
   Trash2,
   Undo2,
+  Wand2,
   X,
 } from 'lucide-react';
 import { FilmCategory, FilmItem, KCC_FILMS } from '../data/films';
@@ -30,7 +32,7 @@ interface SelfStylingPageProps {
   onToast: (msg: string) => void;
 }
 
-type ToolMode = 'polygon' | 'rect' | 'brush';
+type ToolMode = 'magic' | 'polygon' | 'rect' | 'brush' | 'eraser';
 
 interface Point {
   x: number; // normalized 0..1
@@ -42,16 +44,24 @@ interface BrushStroke {
   radius: number; // normalized relative to canvas width
 }
 
+interface MagicMaskData {
+  width: number;
+  height: number;
+  data: Uint8Array; // 0 or 255 per pixel
+}
+
 interface StylingZone {
   id: string;
   label: string;
   filmCode: string;
-  kind: 'polygon' | 'brush';
-  points: Point[]; // for polygon/rect
-  strokes: BrushStroke[]; // for brush
+  polygons: Point[][]; // one or more polygons/rects
+  brushStrokes: BrushStroke[]; // additive brush strokes
+  magicMasks: MagicMaskData[]; // smart click-to-wrap masks
+  eraseStrokes: BrushStroke[]; // subtractive eraser strokes (e.g. door handles)
   scale: number; // 0.5..2.5
   rotation: number; // 0 or 90
-  intensity: number; // 0.5..1.0
+  shading: number; // 0..0.75 (normalized relative 3D shading over 100% opaque film)
+  opacity: number; // 0.85..1.0 (default 1.0 = 100% solid opaque wrap!)
 }
 
 interface SamplePreset {
@@ -73,33 +83,41 @@ const SAMPLE_PRESETS: SamplePreset[] = [
         id: 'zone-sample-1',
         label: '주방 상부장',
         filmCode: 'KS401',
-        kind: 'polygon',
-        points: [
-          { x: 0.14, y: 0.14 },
-          { x: 0.84, y: 0.14 },
-          { x: 0.84, y: 0.39 },
-          { x: 0.14, y: 0.39 },
+        polygons: [
+          [
+            { x: 0.14, y: 0.14 },
+            { x: 0.84, y: 0.14 },
+            { x: 0.84, y: 0.39 },
+            { x: 0.14, y: 0.39 },
+          ],
         ],
-        strokes: [],
+        brushStrokes: [],
+        magicMasks: [],
+        eraseStrokes: [],
         scale: 1,
         rotation: 0,
-        intensity: 0.86,
+        shading: 0.32,
+        opacity: 1,
       },
       {
         id: 'zone-sample-2',
         label: '주방 하부장',
         filmCode: 'OW782',
-        kind: 'polygon',
-        points: [
-          { x: 0.14, y: 0.56 },
-          { x: 0.84, y: 0.56 },
-          { x: 0.84, y: 0.88 },
-          { x: 0.14, y: 0.88 },
+        polygons: [
+          [
+            { x: 0.14, y: 0.56 },
+            { x: 0.84, y: 0.56 },
+            { x: 0.84, y: 0.88 },
+            { x: 0.14, y: 0.88 },
+          ],
         ],
-        strokes: [],
+        brushStrokes: [],
+        magicMasks: [],
+        eraseStrokes: [],
         scale: 1.1,
         rotation: 0,
-        intensity: 0.88,
+        shading: 0.32,
+        opacity: 1,
       },
     ],
   },
@@ -113,17 +131,21 @@ const SAMPLE_PRESETS: SamplePreset[] = [
         id: 'zone-door-1',
         label: '도어 메인',
         filmCode: 'LW004',
-        kind: 'polygon',
-        points: [
-          { x: 0.25, y: 0.1 },
-          { x: 0.74, y: 0.1 },
-          { x: 0.74, y: 0.9 },
-          { x: 0.25, y: 0.9 },
+        polygons: [
+          [
+            { x: 0.25, y: 0.1 },
+            { x: 0.74, y: 0.1 },
+            { x: 0.74, y: 0.9 },
+            { x: 0.25, y: 0.9 },
+          ],
         ],
-        strokes: [],
+        brushStrokes: [],
+        magicMasks: [],
+        eraseStrokes: [],
         scale: 1.0,
         rotation: 0,
-        intensity: 0.86,
+        shading: 0.32,
+        opacity: 1,
       },
     ],
   },
@@ -137,23 +159,27 @@ const SAMPLE_PRESETS: SamplePreset[] = [
         id: 'zone-furn-1',
         label: '메인 가구면',
         filmCode: 'ST702',
-        kind: 'polygon',
-        points: [
-          { x: 0.18, y: 0.18 },
-          { x: 0.82, y: 0.18 },
-          { x: 0.82, y: 0.82 },
-          { x: 0.18, y: 0.82 },
+        polygons: [
+          [
+            { x: 0.18, y: 0.18 },
+            { x: 0.82, y: 0.18 },
+            { x: 0.82, y: 0.82 },
+            { x: 0.18, y: 0.82 },
+          ],
         ],
-        strokes: [],
+        brushStrokes: [],
+        magicMasks: [],
+        eraseStrokes: [],
         scale: 1.0,
         rotation: 0,
-        intensity: 0.86,
+        shading: 0.32,
+        opacity: 1,
       },
     ],
   },
 ];
 
-// Procedural fallback texture generator for hex-only films (Super Matt, Metal, Fabric, Leather)
+// High-definition procedural tile generator for hex-only films (Super Matt, Metal, Fabric, Leather)
 function createProceduralTile(film: FilmItem): HTMLCanvasElement {
   const tile = document.createElement('canvas');
   tile.width = 256;
@@ -166,48 +192,168 @@ function createProceduralTile(film: FilmItem): HTMLCanvasElement {
 
   if (film.textureType === 'wood') {
     for (let y = 0; y < 256; y += 3) {
-      tctx.fillStyle = y % 6 === 0 ? 'rgba(0,0,0,0.045)' : 'rgba(255,255,255,0.03)';
+      tctx.fillStyle = y % 6 === 0 ? 'rgba(0,0,0,0.05)' : 'rgba(255,255,255,0.03)';
       tctx.fillRect(0, y, 256, 1.5);
     }
-    for (let i = 0; i < 18; i++) {
-      tctx.strokeStyle = 'rgba(60, 40, 20, 0.08)';
+    for (let i = 0; i < 20; i++) {
+      tctx.strokeStyle = 'rgba(60, 40, 20, 0.09)';
       tctx.lineWidth = 1.5;
       tctx.beginPath();
-      const x = (i * 17) % 256;
+      const x = (i * 15) % 256;
       tctx.moveTo(x, 0);
-      tctx.bezierCurveTo(x + 8, 85, x - 8, 170, x, 256);
+      tctx.bezierCurveTo(x + 9, 85, x - 9, 170, x, 256);
       tctx.stroke();
     }
   } else if (film.textureType === 'metal') {
     for (let y = 0; y < 256; y += 2) {
-      tctx.fillStyle = y % 4 === 0 ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.05)';
+      tctx.fillStyle = y % 4 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)';
       tctx.fillRect(0, y, 256, 1);
     }
   } else if (film.textureType === 'fabric') {
     for (let i = 0; i < 256; i += 4) {
-      tctx.fillStyle = 'rgba(0,0,0,0.035)';
+      tctx.fillStyle = 'rgba(0,0,0,0.04)';
       tctx.fillRect(i, 0, 1, 256);
-      tctx.fillStyle = 'rgba(255,255,255,0.04)';
+      tctx.fillStyle = 'rgba(255,255,255,0.05)';
       tctx.fillRect(0, i, 256, 1);
     }
   } else if (film.textureType === 'leather' || film.textureType === 'stucco' || film.textureType === 'stone') {
-    for (let i = 0; i < 900; i++) {
+    for (let i = 0; i < 950; i++) {
       const rx = (i * 73) % 256;
       const ry = (i * 137) % 256;
-      tctx.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.035)' : 'rgba(255,255,255,0.04)';
+      tctx.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.04)' : 'rgba(255,255,255,0.045)';
       tctx.fillRect(rx, ry, 3, 2);
     }
   } else {
-    // Subtle micro-matte grain for solid films
-    for (let i = 0; i < 450; i++) {
+    // Super-fine matte film surface texture
+    for (let i = 0; i < 400; i++) {
       const rx = (i * 59) % 256;
       const ry = (i * 101) % 256;
-      tctx.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.018)' : 'rgba(255,255,255,0.02)';
+      tctx.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.014)' : 'rgba(255,255,255,0.018)';
       tctx.fillRect(rx, ry, 2, 2);
     }
   }
 
   return tile;
+}
+
+// Fast edge-aware BFS flood fill for Smart Click-to-Wrap
+function computeSmartMask(
+  srcImage: HTMLImageElement,
+  normX: number,
+  normY: number,
+  tolerance: number
+): MagicMaskData {
+  const maxDim = 420;
+  const scale = Math.min(1, maxDim / Math.max(srcImage.naturalWidth, srcImage.naturalHeight));
+  const w = Math.max(16, Math.round(srcImage.naturalWidth * scale));
+  const h = Math.max(16, Math.round(srcImage.naturalHeight * scale));
+
+  const off = document.createElement('canvas');
+  off.width = w;
+  off.height = h;
+  const octx = off.getContext('2d', { willReadFrequently: true });
+  const mask = new Uint8Array(w * h);
+  if (!octx) return { width: w, height: h, data: mask };
+
+  octx.drawImage(srcImage, 0, 0, w, h);
+  const pixels = octx.getImageData(0, 0, w, h).data;
+
+  const sx = Math.min(w - 1, Math.max(0, Math.round(normX * (w - 1))));
+  const sy = Math.min(h - 1, Math.max(0, Math.round(normY * (h - 1))));
+
+  // Average a 3x3 seed patch so clicking on wood grain / noise picks the true surface tone
+  let sr = 0;
+  let sg = 0;
+  let sb = 0;
+  let sc = 0;
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const nx = Math.min(w - 1, Math.max(0, sx + dx));
+      const ny = Math.min(h - 1, Math.max(0, sy + dy));
+      const idx = (ny * w + nx) * 4;
+      sr += pixels[idx];
+      sg += pixels[idx + 1];
+      sb += pixels[idx + 2];
+      sc++;
+    }
+  }
+  sr /= sc;
+  sg /= sc;
+  sb /= sc;
+
+  const tolSq = tolerance * tolerance * 3;
+  const edgeJumpSq = Math.max(22, tolerance * 0.72) ** 2 * 3;
+
+  const visited = new Uint8Array(w * h);
+  const queue = new Int32Array(w * h);
+  let head = 0;
+  let tail = 0;
+
+  const startPos = sy * w + sx;
+  visited[startPos] = 1;
+  mask[startPos] = 255;
+  queue[tail++] = startPos;
+
+  while (head < tail) {
+    const pos = queue[head++];
+    const cx = pos % w;
+    const cy = (pos - cx) / w;
+    const cIdx = pos * 4;
+    const cr = pixels[cIdx];
+    const cg = pixels[cIdx + 1];
+    const cb = pixels[cIdx + 2];
+
+    const neighbors = [
+      cx > 0 ? pos - 1 : -1,
+      cx < w - 1 ? pos + 1 : -1,
+      cy > 0 ? pos - w : -1,
+      cy < h - 1 ? pos + w : -1,
+    ];
+
+    for (let i = 0; i < 4; i++) {
+      const npos = neighbors[i];
+      if (npos < 0 || visited[npos]) continue;
+      const nIdx = npos * 4;
+      const nr = pixels[nIdx];
+      const ng = pixels[nIdx + 1];
+      const nb = pixels[nIdx + 2];
+
+      // Distance to seed color AND local edge jump check
+      const drSeed = nr - sr;
+      const dgSeed = ng - sg;
+      const dbSeed = nb - sb;
+      const distSeedSq = drSeed * drSeed + dgSeed * dgSeed + dbSeed * dbSeed;
+
+      const drLoc = nr - cr;
+      const dgLoc = ng - cg;
+      const dbLoc = nb - cb;
+      const distLocSq = drLoc * drLoc + dgLoc * dgLoc + dbLoc * dbLoc;
+
+      if (distSeedSq <= tolSq && distLocSq <= edgeJumpSq) {
+        visited[npos] = 1;
+        mask[npos] = 255;
+        queue[tail++] = npos;
+      }
+    }
+  }
+
+  // Light 1-pass hole closing so tiny wood-grain specks inside the surface get cleanly covered
+  const closed = new Uint8Array(mask);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const p = y * w + x;
+      if (mask[p] === 0) {
+        let count = 0;
+        if (mask[p - 1]) count++;
+        if (mask[p + 1]) count++;
+        if (mask[p - w]) count++;
+        if (mask[p + w]) count++;
+        if (count >= 3) closed[p] = 255;
+      }
+    }
+  }
+
+  return { width: w, height: h, data: closed };
 }
 
 export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => {
@@ -229,8 +375,9 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
   const [sourceLabel, setSourceLabel] = useState<string>(SAMPLE_PRESETS[0].title);
   const [loadedImage, setLoadedImage] = useState<HTMLImageElement | null>(null);
   const [canvasDims, setCanvasDims] = useState({ width: 1200, height: 840 });
+  const baseLumaRef = useRef<Uint8Array | null>(null);
 
-  // Zones & Drawing Tools
+  // Zones & Tools
   const [zones, setZones] = useState<StylingZone[]>(() => {
     if (initialFilmCode && KCC_FILMS.some((f) => f.code === initialFilmCode)) {
       return SAMPLE_PRESETS[0].defaultZones.map((z, idx) =>
@@ -240,15 +387,20 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
     return SAMPLE_PRESETS[0].defaultZones;
   });
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(SAMPLE_PRESETS[0].defaultZones[1].id);
-  const [toolMode, setToolMode] = useState<ToolMode>('polygon');
+  const [toolMode, setToolMode] = useState<ToolMode>('magic');
+  const [magicTolerance, setMagicTolerance] = useState<number>(34);
   const [draftPolygon, setDraftPolygon] = useState<Point[]>([]);
   const [rectStart, setRectStart] = useState<Point | null>(null);
   const [rectCurrent, setRectCurrent] = useState<Point | null>(null);
   const [brushSize, setBrushSize] = useState<number>(28);
-  const [isDrawingBrush, setIsDrawingBrush] = useState(false);
-  const [draggingHandle, setDraggingHandle] = useState<{ zoneId: string; pointIndex: number } | null>(null);
+  const [isDrawingStroke, setIsDrawingStroke] = useState(false);
+  const [draggingHandle, setDraggingHandle] = useState<{
+    zoneId: string;
+    polyIndex: number;
+    pointIndex: number;
+  } | null>(null);
 
-  // Compare Before/After
+  // Before/After Compare
   const [compareMode, setCompareMode] = useState(false);
   const [splitPct, setSplitPct] = useState(50);
 
@@ -266,7 +418,7 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
   const [consultPart, setConsultPart] = useState('주방 · 싱크대');
   const [consultMemo, setConsultMemo] = useState('');
 
-  // File input refs
+  // Refs & caches
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -294,23 +446,37 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
     });
   }, [category, searchQuery]);
 
-  // Load main background photo
+  // Load main photo & precompute luminance buffer ONCE for ultra-fast opaque normalized shading
   useEffect(() => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      const maxW = 1280;
+      const maxW = 1120;
       const scale = img.naturalWidth > maxW ? maxW / img.naturalWidth : 1;
-      setCanvasDims({
-        width: Math.round(img.naturalWidth * scale),
-        height: Math.round(img.naturalHeight * scale),
-      });
+      const w = Math.round(img.naturalWidth * scale);
+      const h = Math.round(img.naturalHeight * scale);
+
+      const off = document.createElement('canvas');
+      off.width = w;
+      off.height = h;
+      const octx = off.getContext('2d', { willReadFrequently: true });
+      if (octx) {
+        octx.drawImage(img, 0, 0, w, h);
+        const px = octx.getImageData(0, 0, w, h).data;
+        const luma = new Uint8Array(w * h);
+        for (let i = 0, p = 0; i < luma.length; i++, p += 4) {
+          luma[i] = Math.round(0.299 * px[p] + 0.587 * px[p + 1] + 0.114 * px[p + 2]);
+        }
+        baseLumaRef.current = luma;
+      }
+
+      setCanvasDims({ width: w, height: h });
       setLoadedImage(img);
     };
     img.src = sourceImageUrl;
   }, [sourceImageUrl]);
 
-  // Preload swatch texture for any used film code
+  // Preload swatch textures
   const ensureSwatchLoaded = useCallback((filmCode: string) => {
     if (swatchImageCache.current.has(filmCode)) return;
     const film = KCC_FILMS.find((f) => f.code === filmCode);
@@ -339,7 +505,7 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
     ensureSwatchLoaded(activeFilmCode);
   }, [zones, activeFilmCode, ensureSwatchLoaded]);
 
-  // Render Composite Canvas (reusable for live preview AND clean export without UI handles)
+  // Render Composite Canvas: 100% OPAQUE TRUE FILM WRAP + RELATIVE 3D LIGHTING NORMALIZATION
   const renderComposite = useCallback(
     (ctx: CanvasRenderingContext2D, width: number, height: number, showGuides: boolean) => {
       ctx.clearRect(0, 0, width, height);
@@ -353,74 +519,138 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
       // 1. Draw base customer photo
       ctx.drawImage(loadedImage, 0, 0, width, height);
 
-      // 2. Render styled zones into an offscreen buffer if compareMode is active
+      // 2. Render all wrapped film zones onto styledCanvas
       const styledCanvas = document.createElement('canvas');
       styledCanvas.width = width;
       styledCanvas.height = height;
       const sctx = styledCanvas.getContext('2d');
       if (!sctx) return;
-
       sctx.drawImage(loadedImage, 0, 0, width, height);
+
+      const baseLuma = baseLumaRef.current;
 
       zones.forEach((zone) => {
         const film = KCC_FILMS.find((f) => f.code === zone.filmCode);
         if (!film) return;
-        const hasShape =
-          (zone.kind === 'polygon' && zone.points.length >= 3) ||
-          (zone.kind === 'brush' && zone.strokes.length > 0);
-        if (!hasShape) return;
+        const hasGeometry =
+          zone.polygons.some((p) => p.length >= 3) ||
+          zone.brushStrokes.length > 0 ||
+          zone.magicMasks.length > 0;
+        if (!hasGeometry) return;
 
-        // Build zone mask layer
-        const layerCanvas = document.createElement('canvas');
-        layerCanvas.width = width;
-        layerCanvas.height = height;
-        const lctx = layerCanvas.getContext('2d');
-        if (!lctx) return;
+        // Step A: Build unified alpha mask for this zone
+        const maskCanvas = document.createElement('canvas');
+        maskCanvas.width = width;
+        maskCanvas.height = height;
+        const mctx = maskCanvas.getContext('2d');
+        if (!mctx) return;
 
-        // Draw Mask Shape
-        lctx.fillStyle = '#FFFFFF';
-        lctx.strokeStyle = '#FFFFFF';
-        if (zone.kind === 'polygon') {
-          lctx.beginPath();
-          zone.points.forEach((pt, idx) => {
+        mctx.fillStyle = '#FFFFFF';
+        mctx.strokeStyle = '#FFFFFF';
+
+        // 1) Polygons / Rects
+        zone.polygons.forEach((poly) => {
+          if (poly.length < 3) return;
+          mctx.beginPath();
+          poly.forEach((pt, idx) => {
             const px = pt.x * width;
             const py = pt.y * height;
-            if (idx === 0) lctx.moveTo(px, py);
-            else lctx.lineTo(px, py);
+            if (idx === 0) mctx.moveTo(px, py);
+            else mctx.lineTo(px, py);
           });
-          lctx.closePath();
-          lctx.fill();
-        } else {
-          lctx.lineCap = 'round';
-          lctx.lineJoin = 'round';
-          zone.strokes.forEach((stroke) => {
+          mctx.closePath();
+          mctx.fill();
+        });
+
+        // 2) Smart Click-to-Wrap masks (upscaled smoothly with subtle edge anti-aliasing)
+        zone.magicMasks.forEach((mm) => {
+          const tmp = document.createElement('canvas');
+          tmp.width = mm.width;
+          tmp.height = mm.height;
+          const tctx = tmp.getContext('2d');
+          if (!tctx) return;
+          const imgData = tctx.createImageData(mm.width, mm.height);
+          for (let i = 0, p = 0; i < mm.data.length; i++, p += 4) {
+            const v = mm.data[i];
+            imgData.data[p] = 255;
+            imgData.data[p + 1] = 255;
+            imgData.data[p + 2] = 255;
+            imgData.data[p + 3] = v;
+          }
+          tctx.putImageData(imgData, 0, 0);
+          mctx.save();
+          mctx.imageSmoothingEnabled = true;
+          mctx.imageSmoothingQuality = 'high';
+          mctx.filter = 'blur(0.8px)';
+          mctx.drawImage(tmp, 0, 0, width, height);
+          mctx.restore();
+        });
+
+        // 3) Additive Brush Strokes
+        mctx.lineCap = 'round';
+        mctx.lineJoin = 'round';
+        zone.brushStrokes.forEach((stroke) => {
+          if (stroke.points.length === 0) return;
+          mctx.lineWidth = stroke.radius * width * 2;
+          mctx.beginPath();
+          stroke.points.forEach((pt, idx) => {
+            const px = pt.x * width;
+            const py = pt.y * height;
+            if (idx === 0) mctx.moveTo(px, py);
+            else mctx.lineTo(px, py);
+          });
+          if (stroke.points.length === 1) {
+            const p0 = stroke.points[0];
+            mctx.arc(p0.x * width, p0.y * height, stroke.radius * width, 0, Math.PI * 2);
+            mctx.fill();
+          } else {
+            mctx.stroke();
+          }
+        });
+
+        // 4) Subtractive Eraser Strokes (cut out handles, hinges, edges)
+        if (zone.eraseStrokes.length > 0) {
+          mctx.save();
+          mctx.globalCompositeOperation = 'destination-out';
+          mctx.lineCap = 'round';
+          mctx.lineJoin = 'round';
+          zone.eraseStrokes.forEach((stroke) => {
             if (stroke.points.length === 0) return;
-            lctx.lineWidth = stroke.radius * width * 2;
-            lctx.beginPath();
+            mctx.lineWidth = stroke.radius * width * 2;
+            mctx.beginPath();
             stroke.points.forEach((pt, idx) => {
               const px = pt.x * width;
               const py = pt.y * height;
-              if (idx === 0) lctx.moveTo(px, py);
-              else lctx.lineTo(px, py);
+              if (idx === 0) mctx.moveTo(px, py);
+              else mctx.lineTo(px, py);
             });
             if (stroke.points.length === 1) {
               const p0 = stroke.points[0];
-              lctx.arc(p0.x * width, p0.y * height, stroke.radius * width, 0, Math.PI * 2);
-              lctx.fill();
+              mctx.arc(p0.x * width, p0.y * height, stroke.radius * width, 0, Math.PI * 2);
+              mctx.fill();
             } else {
-              lctx.stroke();
+              mctx.stroke();
             }
           });
+          mctx.restore();
         }
 
-        // Fill mask with film texture (source-in)
+        // Step B: Fill the mask with 100% OPAQUE KCC film color & texture
+        const layerCanvas = document.createElement('canvas');
+        layerCanvas.width = width;
+        layerCanvas.height = height;
+        const lctx = layerCanvas.getContext('2d', { willReadFrequently: true });
+        if (!lctx) return;
+
+        lctx.drawImage(maskCanvas, 0, 0);
         lctx.globalCompositeOperation = 'source-in';
+
         const swatch = swatchImageCache.current.get(film.code);
         if (swatch) {
           const pattern = lctx.createPattern(swatch, 'repeat');
           if (pattern) {
             const matrix = new DOMMatrix();
-            const baseTileScale = (width / 1200) * 0.72 * zone.scale;
+            const baseTileScale = (width / 1120) * 0.78 * zone.scale;
             matrix.scaleSelf(baseTileScale, baseTileScale);
             if (zone.rotation !== 0) {
               matrix.rotateSelf(zone.rotation);
@@ -437,30 +667,46 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
           lctx.fillRect(0, 0, width, height);
         }
 
-        // Preserve original lighting & shadows subtly via multiply pass
-        const shadeCanvas = document.createElement('canvas');
-        shadeCanvas.width = width;
-        shadeCanvas.height = height;
-        const shctx = shadeCanvas.getContext('2d');
-        if (shctx) {
-          shctx.filter = 'grayscale(100%) brightness(1.16) contrast(1.08)';
-          shctx.drawImage(loadedImage, 0, 0, width, height);
-          shctx.filter = 'none';
+        // Step C: Apply RELATIVE normalized 3D lighting only (never darkens light films on dark wood!)
+        if (zone.shading > 0.01 && baseLuma && baseLuma.length === width * height) {
+          const imgData = lctx.getImageData(0, 0, width, height);
+          const data = imgData.data;
 
-          lctx.globalCompositeOperation = 'multiply';
-          lctx.globalAlpha = 0.42;
-          lctx.drawImage(shadeCanvas, 0, 0, width, height);
-          lctx.globalAlpha = 1;
+          // Compute average original luminance inside this zone
+          let sumLuma = 0;
+          let count = 0;
+          for (let i = 0, p = 3; i < baseLuma.length; i++, p += 4) {
+            if (data[p] > 128) {
+              sumLuma += baseLuma[i];
+              count++;
+            }
+          }
+
+          if (count > 0) {
+            const meanLuma = sumLuma / count;
+            const gain = zone.shading * 1.35;
+
+            for (let i = 0, p = 0; i < baseLuma.length; i++, p += 4) {
+              if (data[p + 3] === 0) continue;
+              // Relative lighting offset centered at 0 -> true KCC film color stays 100% accurate!
+              const delta = (baseLuma[i] - meanLuma) / 255;
+              const factor = Math.min(1.18, Math.max(0.72, 1 + delta * gain));
+              data[p] = Math.min(255, Math.max(0, Math.round(data[p] * factor)));
+              data[p + 1] = Math.min(255, Math.max(0, Math.round(data[p + 1] * factor)));
+              data[p + 2] = Math.min(255, Math.max(0, Math.round(data[p + 2] * factor)));
+            }
+            lctx.putImageData(imgData, 0, 0);
+          }
         }
 
-        // Composite finished film layer onto styledCanvas
+        // Step D: Composite completely opaque film onto styledCanvas (100% coverage!)
         sctx.save();
-        sctx.globalAlpha = zone.intensity;
+        sctx.globalAlpha = zone.opacity;
         sctx.drawImage(layerCanvas, 0, 0);
         sctx.restore();
       });
 
-      // 3. Draw styled result (full or split before/after)
+      // 3. Draw final output (full or split before/after)
       if (compareMode && showGuides) {
         const splitX = Math.round((splitPct / 100) * width);
         ctx.save();
@@ -470,7 +716,6 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
         ctx.drawImage(styledCanvas, 0, 0);
         ctx.restore();
 
-        // Divider line
         ctx.save();
         ctx.strokeStyle = '#FFFDF8';
         ctx.lineWidth = Math.max(3, width * 0.003);
@@ -479,15 +724,14 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
         ctx.lineTo(splitX, height);
         ctx.stroke();
 
-        // Badges
         const fontSize = Math.max(14, Math.round(width * 0.015));
         ctx.font = `700 ${fontSize}px "Noto Sans KR", sans-serif`;
-        ctx.fillStyle = 'rgba(24, 24, 27, 0.8)';
+        ctx.fillStyle = 'rgba(24, 24, 27, 0.85)';
         ctx.fillRect(16, 16, fontSize * 4.4, fontSize * 2);
         ctx.fillStyle = '#FFFDF8';
         ctx.fillText('시공 전', 28, 16 + fontSize * 1.35);
 
-        ctx.fillStyle = 'rgba(220, 153, 59, 0.95)';
+        ctx.fillStyle = 'rgba(220, 153, 59, 0.96)';
         ctx.fillRect(width - fontSize * 4.8 - 16, 16, fontSize * 4.8, fontSize * 2);
         ctx.fillStyle = '#FFFFFF';
         ctx.fillText('시공 후', width - fontSize * 4.8 - 4, 16 + fontSize * 1.35);
@@ -498,42 +742,44 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
 
       if (!showGuides) return;
 
-      // 4. Draw interactive editing outlines & draggable corner handles
+      // 4. Draw polygon editing handles ONLY for selected zone when in polygon/rect mode
       zones.forEach((zone) => {
         const isSelected = zone.id === selectedZoneId;
-        if (zone.kind === 'polygon' && zone.points.length >= 3) {
+        if (!isSelected) return;
+        zone.polygons.forEach((poly) => {
+          if (poly.length < 3) return;
           ctx.save();
           ctx.beginPath();
-          zone.points.forEach((pt, idx) => {
+          poly.forEach((pt, idx) => {
             const px = pt.x * width;
             const py = pt.y * height;
             if (idx === 0) ctx.moveTo(px, py);
             else ctx.lineTo(px, py);
           });
           ctx.closePath();
-          ctx.strokeStyle = isSelected ? '#DC993B' : 'rgba(255, 253, 248, 0.75)';
-          ctx.lineWidth = isSelected ? Math.max(3, width * 0.003) : Math.max(1.5, width * 0.0016);
-          ctx.setLineDash(isSelected ? [] : [8, 6]);
+          ctx.strokeStyle = 'rgba(220, 153, 59, 0.9)';
+          ctx.lineWidth = Math.max(2.5, width * 0.0025);
+          ctx.setLineDash([7, 5]);
           ctx.stroke();
 
-          if (isSelected) {
-            const r = Math.max(8, width * 0.0085);
-            zone.points.forEach((pt) => {
+          if (toolMode === 'polygon' || toolMode === 'rect') {
+            const r = Math.max(7, width * 0.008);
+            poly.forEach((pt) => {
               ctx.beginPath();
               ctx.arc(pt.x * width, pt.y * height, r, 0, Math.PI * 2);
               ctx.fillStyle = '#FFFDF8';
               ctx.fill();
-              ctx.lineWidth = 3;
+              ctx.lineWidth = 2.5;
               ctx.strokeStyle = '#DC993B';
               ctx.setLineDash([]);
               ctx.stroke();
             });
           }
           ctx.restore();
-        }
+        });
       });
 
-      // 5. Draw active polygon draft
+      // 5. Draft polygon
       if (draftPolygon.length > 0) {
         ctx.save();
         ctx.beginPath();
@@ -560,7 +806,7 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
         ctx.restore();
       }
 
-      // 6. Draw active rectangle draft
+      // 6. Draft rectangle
       if (rectStart && rectCurrent) {
         ctx.save();
         const x = Math.min(rectStart.x, rectCurrent.x) * width;
@@ -576,10 +822,21 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
         ctx.restore();
       }
     },
-    [loadedImage, zones, selectedZoneId, draftPolygon, rectStart, rectCurrent, compareMode, splitPct, swatchLoadTick]
+    [
+      loadedImage,
+      zones,
+      selectedZoneId,
+      toolMode,
+      draftPolygon,
+      rectStart,
+      rectCurrent,
+      compareMode,
+      splitPct,
+      swatchLoadTick,
+    ]
   );
 
-  // Trigger canvas redraw whenever state updates
+  // Trigger redraw
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -588,7 +845,6 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
     renderComposite(ctx, canvasDims.width, canvasDims.height, true);
   }, [renderComposite, canvasDims]);
 
-  // Helper: normalize pointer coordinates on canvas
   const getNormalizedPoint = (e: React.PointerEvent<HTMLCanvasElement>): Point => {
     const rect = e.currentTarget.getBoundingClientRect();
     return {
@@ -597,7 +853,6 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
     };
   };
 
-  // Point-in-polygon check for clicking an existing zone
   const isPointInPolygon = (pt: Point, poly: Point[]) => {
     let inside = false;
     for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
@@ -611,52 +866,79 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
     return inside;
   };
 
+  const createEmptyZone = (label: string, filmCode: string): StylingZone => ({
+    id: `zone-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    label,
+    filmCode,
+    polygons: [],
+    brushStrokes: [],
+    magicMasks: [],
+    eraseStrokes: [],
+    scale: 1,
+    rotation: 0,
+    shading: 0.32,
+    opacity: 1,
+  });
+
   const commitDraftPolygon = useCallback(
     (pointsToCommit: Point[]) => {
       if (pointsToCommit.length < 3) {
         onToast('영역을 만들려면 최소 3개 이상의 꼭짓점을 찍어주세요.');
         return;
       }
-      const newId = `zone-${Date.now()}`;
-      const newZone: StylingZone = {
-        id: newId,
-        label: `시공 영역 ${zones.length + 1}`,
-        filmCode: activeFilmCode,
-        kind: 'polygon',
-        points: pointsToCommit,
-        strokes: [],
-        scale: 1,
-        rotation: 0,
-        intensity: 0.88,
-      };
+      const newZone = createEmptyZone(`시공 영역 ${zones.length + 1}`, activeFilmCode);
+      newZone.polygons = [pointsToCommit];
       setZones((prev) => [...prev, newZone]);
-      setSelectedZoneId(newId);
+      setSelectedZoneId(newZone.id);
       setDraftPolygon([]);
-      onToast(`${newZone.label}에 ${activeFilmCode} 필름이 적용되었습니다!`);
+      onToast(`${newZone.label}에 ${activeFilmCode} 필름이 완전히 입혀졌습니다!`);
     },
     [zones.length, activeFilmCode, onToast]
   );
 
-  // Canvas Pointer Handlers (Mouse + Touch unified)
+  // Canvas Pointer Handlers
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (compareMode) return;
     const pt = getNormalizedPoint(e);
     e.currentTarget.setPointerCapture(e.pointerId);
 
-    // 1. Check if grabbing a corner handle of currently selected polygon zone
-    if (selectedZone && selectedZone.kind === 'polygon' && draftPolygon.length === 0) {
+    // 1. Grab draggable corner handle of selected zone if in polygon/rect mode
+    if (selectedZone && (toolMode === 'polygon' || toolMode === 'rect') && draftPolygon.length === 0) {
       const hitRadius = 0.032;
-      const handleIdx = selectedZone.points.findIndex(
-        (p) => Math.hypot(p.x - pt.x, p.y - pt.y) < hitRadius
-      );
-      if (handleIdx !== -1) {
-        setDraggingHandle({ zoneId: selectedZone.id, pointIndex: handleIdx });
-        return;
+      for (let pi = 0; pi < selectedZone.polygons.length; pi++) {
+        const handleIdx = selectedZone.polygons[pi].findIndex(
+          (p) => Math.hypot(p.x - pt.x, p.y - pt.y) < hitRadius
+        );
+        if (handleIdx !== -1) {
+          setDraggingHandle({ zoneId: selectedZone.id, polyIndex: pi, pointIndex: handleIdx });
+          return;
+        }
       }
     }
 
+    // 2. Smart One-Click Surface Wrap (Magic Wand)
+    if (toolMode === 'magic') {
+      if (!loadedImage) return;
+      const magicMask = computeSmartMask(loadedImage, pt.x, pt.y, magicTolerance);
+      if (selectedZone) {
+        setZones((prev) =>
+          prev.map((z) =>
+            z.id === selectedZone.id ? { ...z, magicMasks: [...z.magicMasks, magicMask] } : z
+          )
+        );
+        onToast(`[${selectedZone.label}]에 클릭한 면을 추가해 ${selectedZone.filmCode} 필름을 입혔습니다!`);
+      } else {
+        const newZone = createEmptyZone(`시공 영역 ${zones.length + 1}`, activeFilmCode);
+        newZone.magicMasks = [magicMask];
+        setZones((prev) => [...prev, newZone]);
+        setSelectedZoneId(newZone.id);
+        onToast(`클릭한 면에 ${activeFilmCode} 필름이 입혀졌습니다! 다른 면도 계속 클릭해 추가할 수 있어요.`);
+      }
+      return;
+    }
+
+    // 3. Polygon Corner Click
     if (toolMode === 'polygon') {
-      // If clicking near the first point with >=3 points, close polygon automatically
       if (draftPolygon.length >= 3) {
         const first = draftPolygon[0];
         if (Math.hypot(first.x - pt.x, first.y - pt.y) < 0.035) {
@@ -665,35 +947,48 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
         }
       }
       setDraftPolygon((prev) => [...prev, pt]);
-    } else if (toolMode === 'rect') {
+      return;
+    }
+
+    // 4. Rectangle Drag
+    if (toolMode === 'rect') {
       setRectStart(pt);
       setRectCurrent(pt);
-    } else if (toolMode === 'brush') {
-      setIsDrawingBrush(true);
+      return;
+    }
+
+    // 5. Brush (Add) or Eraser (Cut out handles/edges)
+    if (toolMode === 'brush' || toolMode === 'eraser') {
       const radiusNorm = brushSize / 1000;
-      if (selectedZone && selectedZone.kind === 'brush') {
+      if (toolMode === 'eraser') {
+        if (!selectedZone) {
+          onToast('지울 영역을 오른쪽 목록에서 먼저 선택해 주세요.');
+          return;
+        }
+        setIsDrawingStroke(true);
         setZones((prev) =>
           prev.map((z) =>
             z.id === selectedZone.id
-              ? { ...z, strokes: [...z.strokes, { points: [pt], radius: radiusNorm }] }
+              ? { ...z, eraseStrokes: [...z.eraseStrokes, { points: [pt], radius: radiusNorm }] }
               : z
           )
         );
       } else {
-        const newId = `zone-${Date.now()}`;
-        const newZone: StylingZone = {
-          id: newId,
-          label: `브러시 영역 ${zones.length + 1}`,
-          filmCode: activeFilmCode,
-          kind: 'brush',
-          points: [],
-          strokes: [{ points: [pt], radius: radiusNorm }],
-          scale: 1,
-          rotation: 0,
-          intensity: 0.88,
-        };
-        setZones((prev) => [...prev, newZone]);
-        setSelectedZoneId(newId);
+        setIsDrawingStroke(true);
+        if (selectedZone) {
+          setZones((prev) =>
+            prev.map((z) =>
+              z.id === selectedZone.id
+                ? { ...z, brushStrokes: [...z.brushStrokes, { points: [pt], radius: radiusNorm }] }
+                : z
+            )
+          );
+        } else {
+          const newZone = createEmptyZone(`시공 영역 ${zones.length + 1}`, activeFilmCode);
+          newZone.brushStrokes = [{ points: [pt], radius: radiusNorm }];
+          setZones((prev) => [...prev, newZone]);
+          setSelectedZoneId(newZone.id);
+        }
       }
     }
   };
@@ -706,8 +1001,12 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
       setZones((prev) =>
         prev.map((z) => {
           if (z.id !== draggingHandle.zoneId) return z;
-          const nextPts = z.points.map((p, i) => (i === draggingHandle.pointIndex ? pt : p));
-          return { ...z, points: nextPts };
+          const nextPolys = z.polygons.map((poly, pi) =>
+            pi === draggingHandle.polyIndex
+              ? poly.map((p, idx) => (idx === draggingHandle.pointIndex ? pt : p))
+              : poly
+          );
+          return { ...z, polygons: nextPolys };
         })
       );
       return;
@@ -718,16 +1017,28 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
       return;
     }
 
-    if (toolMode === 'brush' && isDrawingBrush && selectedZoneId) {
-      setZones((prev) =>
-        prev.map((z) => {
-          if (z.id !== selectedZoneId || z.kind !== 'brush' || z.strokes.length === 0) return z;
-          const nextStrokes = [...z.strokes];
-          const last = nextStrokes[nextStrokes.length - 1];
-          nextStrokes[nextStrokes.length - 1] = { ...last, points: [...last.points, pt] };
-          return { ...z, strokes: nextStrokes };
-        })
-      );
+    if (isDrawingStroke && selectedZoneId) {
+      if (toolMode === 'brush') {
+        setZones((prev) =>
+          prev.map((z) => {
+            if (z.id !== selectedZoneId || z.brushStrokes.length === 0) return z;
+            const next = [...z.brushStrokes];
+            const last = next[next.length - 1];
+            next[next.length - 1] = { ...last, points: [...last.points, pt] };
+            return { ...z, brushStrokes: next };
+          })
+        );
+      } else if (toolMode === 'eraser') {
+        setZones((prev) =>
+          prev.map((z) => {
+            if (z.id !== selectedZoneId || z.eraseStrokes.length === 0) return z;
+            const next = [...z.eraseStrokes];
+            const last = next[next.length - 1];
+            next[next.length - 1] = { ...last, points: [...last.points, pt] };
+            return { ...z, eraseStrokes: next };
+          })
+        );
+      }
     }
   };
 
@@ -752,9 +1063,10 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
           { x: minX, y: maxY },
         ]);
       } else {
-        // Small tap -> select an existing polygon zone underneath
         const pt = getNormalizedPoint(e);
-        const hit = [...zones].reverse().find((z) => z.kind === 'polygon' && isPointInPolygon(pt, z.points));
+        const hit = [...zones]
+          .reverse()
+          .find((z) => z.polygons.some((poly) => isPointInPolygon(pt, poly)));
         if (hit) {
           setSelectedZoneId(hit.id);
           setActiveFilmCode(hit.filmCode);
@@ -765,12 +1077,45 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
       return;
     }
 
-    if (isDrawingBrush) {
-      setIsDrawingBrush(false);
+    if (isDrawingStroke) {
+      setIsDrawingStroke(false);
     }
   };
 
-  // Selecting a swatch applies it immediately to the currently selected zone!
+  // Undo last action cleanly
+  const handleUndo = () => {
+    if (draftPolygon.length > 0) {
+      setDraftPolygon((prev) => prev.slice(0, -1));
+      return;
+    }
+    if (selectedZone) {
+      if (toolMode === 'eraser' && selectedZone.eraseStrokes.length > 0) {
+        setZones((prev) =>
+          prev.map((z) => (z.id === selectedZone.id ? { ...z, eraseStrokes: z.eraseStrokes.slice(0, -1) } : z))
+        );
+        return;
+      }
+      if (toolMode === 'magic' && selectedZone.magicMasks.length > 0) {
+        setZones((prev) =>
+          prev.map((z) => (z.id === selectedZone.id ? { ...z, magicMasks: z.magicMasks.slice(0, -1) } : z))
+        );
+        return;
+      }
+      if (toolMode === 'brush' && selectedZone.brushStrokes.length > 0) {
+        setZones((prev) =>
+          prev.map((z) =>
+            z.id === selectedZone.id ? { ...z, brushStrokes: z.brushStrokes.slice(0, -1) } : z
+          )
+        );
+        return;
+      }
+    }
+    if (zones.length > 0) {
+      setZones((prev) => prev.slice(0, -1));
+    }
+  };
+
+  // Select swatch -> immediately updates active zone with 100% opaque film
   const handleSelectSwatch = (code: string) => {
     setActiveFilmCode(code);
     ensureSwatchLoaded(code);
@@ -779,7 +1124,7 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
     }
   };
 
-  // Upload local photo (PC or Mobile gallery/camera input)
+  // Upload photo
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -792,14 +1137,15 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
         setSelectedZoneId(null);
         setDraftPolygon([]);
         setCompareMode(false);
-        onToast('사진이 불러와졌습니다! 시공할 영역을 드래그하거나 꼭짓점을 찍어 필름을 입혀보세요.');
+        setToolMode('magic');
+        onToast('사진이 불러와졌습니다! 필름을 입힐 문·싱크대·가구 면을 클릭하면 바로 입혀집니다.');
       }
     };
     reader.readAsDataURL(file);
     e.target.value = '';
   };
 
-  // Live Camera Modal Logic
+  // Live Camera Modal
   const stopCameraStream = useCallback(() => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
@@ -812,7 +1158,9 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
       stopCameraStream();
       setCameraError(null);
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setCameraError('이 브라우저에서는 실시간 카메라 접근이 제한되어 있습니다. 아래 기본 카메라 버튼으로 촬영해 주세요.');
+        setCameraError(
+          '이 브라우저에서는 실시간 카메라 접근이 제한되어 있습니다. 아래 기본 카메라 버튼으로 촬영해 주세요.'
+        );
         return;
       }
       try {
@@ -859,11 +1207,12 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
     setSelectedZoneId(null);
     setDraftPolygon([]);
     setCompareMode(false);
+    setToolMode('magic');
     setCameraOpen(false);
-    onToast('촬영 완료! 이제 필름을 적용할 영역을 지정해보세요.');
+    onToast('촬영 완료! 필름을 입힐 면을 한 번 터치해보세요.');
   };
 
-  // Generate clean export image WITH bottom Horang Film + Film Code legend strip
+  // Export clean composite PNG with Horang Film footer bar
   const generateExportDataUrl = useCallback((): string | null => {
     if (!loadedImage) return null;
     const footerH = 74;
@@ -873,10 +1222,8 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
     const octx = out.getContext('2d');
     if (!octx) return null;
 
-    // Render clean composite (no UI dashed lines or handles)
     renderComposite(octx, canvasDims.width, canvasDims.height, false);
 
-    // Draw sleek Horang Film info footer bar on exported image
     octx.fillStyle = '#18181B';
     octx.fillRect(0, canvasDims.height, out.width, footerH);
     octx.fillStyle = '#DC993B';
@@ -915,7 +1262,6 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
     onToast('셀프 스타일링 이미지가 저장되었습니다!');
   };
 
-  // Build KakaoTalk message from current styling state
   const buildStylingKakaoMessage = () => {
     const zoneLines =
       zones.length > 0
@@ -946,7 +1292,6 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
   };
 
   const handleSendToKakao = async () => {
-    // 1. Download styled image so user can attach it immediately in KakaoTalk
     if (exportPreviewUrl) {
       const codes = Array.from(new Set(zones.map((z) => z.filmCode))).join('-') || 'preview';
       const link = document.createElement('a');
@@ -955,7 +1300,6 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
       link.click();
     }
 
-    // 2. Copy consultation text
     const msg = buildStylingKakaoMessage();
     try {
       await navigator.clipboard.writeText(msg);
@@ -985,7 +1329,7 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
         await navigator.share({ title: '호랑필름 셀프 스타일링', text: msg, url: SOCIAL_LINKS.kakao });
       }
     } catch {
-      // User cancelled share sheet
+      // cancelled
     }
   };
 
@@ -1008,12 +1352,11 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
               내 공간 사진으로 미리 입혀보는 셀프 스타일링
             </h1>
             <p className="text-xs sm:text-sm text-white/95 max-w-2xl leading-relaxed break-keep">
-              시공할 주방·방문·가구 사진을 직접 첨부하거나 휴대폰 카메라로 찍어보세요.
-              원하는 영역을 지정하고 KCC 필름을 누르면 실시간으로 입혀지며, 완성된 시안을 바로 오픈카톡으로 보낼 수 있습니다.
+              시공할 주방·방문·가구 사진을 첨부하거나 카메라로 바로 찍어보세요.
+              원하는 면을 터치하면 기존 색을 완벽하게 덮고 선택한 KCC 정품 필름이 실제 시공처럼 입혀집니다.
             </p>
           </div>
 
-          {/* Primary Photo Upload & Camera Triggers */}
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
@@ -1050,7 +1393,7 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
         </div>
       </section>
 
-      {/* Main Two-Column Studio Workspace */}
+      {/* Main Studio Workspace */}
       <section className="max-w-7xl mx-auto px-4 sm:px-8 py-7 sm:py-10">
         {/* Sample Presets Quick Switcher */}
         <div className="flex flex-wrap items-center justify-between gap-3 mb-5 bg-white p-3 sm:p-4 rounded-2xl border border-ink-line">
@@ -1084,14 +1427,28 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* =============================================================== */}
-          {/* LEFT COLUMN (7 cols): CANVAS STAGE + TOOLING + ZONE CONTROLS    */}
-          {/* =============================================================== */}
+          {/* LEFT COLUMN: CANVAS STAGE + TOOLS */}
           <div className="lg:col-span-7 xl:col-span-8 space-y-4">
             {/* Tool Mode Bar */}
             <div className="bg-white rounded-2xl p-3 sm:p-4 border border-ink-line shadow-sm space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolMode('magic');
+                      setDraftPolygon([]);
+                      setCompareMode(false);
+                    }}
+                    className={`px-3 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-all ${
+                      toolMode === 'magic' && !compareMode
+                        ? 'bg-amber-horang text-white shadow-sm'
+                        : 'bg-cream-paper text-ink-slate hover:text-ink-charcoal'
+                    }`}
+                  >
+                    <Wand2 className="w-3.5 h-3.5" />
+                    <span>스마트 원클릭</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -1105,7 +1462,7 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
                     }`}
                   >
                     <Pentagon className="w-3.5 h-3.5" />
-                    <span>모서리 점 찍기</span>
+                    <span>모서리 지정</span>
                   </button>
                   <button
                     type="button"
@@ -1121,7 +1478,7 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
                     }`}
                   >
                     <Square className="w-3.5 h-3.5" />
-                    <span>사각형 드래그</span>
+                    <span>사각 드래그</span>
                   </button>
                   <button
                     type="button"
@@ -1137,7 +1494,23 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
                     }`}
                   >
                     <Paintbrush className="w-3.5 h-3.5" />
-                    <span>자유 브러시</span>
+                    <span>브러시</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolMode('eraser');
+                      setDraftPolygon([]);
+                      setCompareMode(false);
+                    }}
+                    className={`px-3 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-all ${
+                      toolMode === 'eraser' && !compareMode
+                        ? 'bg-ink-charcoal text-white shadow-sm'
+                        : 'bg-cream-paper text-ink-slate hover:text-ink-charcoal'
+                    }`}
+                  >
+                    <Eraser className="w-3.5 h-3.5" />
+                    <span>지우개</span>
                   </button>
                 </div>
 
@@ -1156,13 +1529,7 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      if (draftPolygon.length > 0) {
-                        setDraftPolygon((prev) => prev.slice(0, -1));
-                      } else if (zones.length > 0) {
-                        setZones((prev) => prev.slice(0, -1));
-                      }
-                    }}
+                    onClick={handleUndo}
                     title="실행 취소"
                     className="p-2 rounded-xl bg-cream-paper hover:bg-amber-soft text-ink-slate hover:text-ink-charcoal border border-ink-line"
                   >
@@ -1184,8 +1551,8 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
                 </div>
               </div>
 
-              {/* Contextual Help Guide & Draft Controls */}
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-amber-soft/75 text-ink-warm px-3.5 py-2.5 rounded-xl border border-amber-horang/25">
+              {/* Contextual Tool Help & Precision Slider */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs bg-amber-soft/75 text-ink-warm px-3.5 py-2.5 rounded-xl border border-amber-horang/25">
                 {compareMode ? (
                   <div className="flex items-center gap-3 w-full">
                     <span className="font-bold shrink-0">전·후 분할 위치:</span>
@@ -1199,11 +1566,28 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
                     />
                     <span className="font-bold text-amber-deep w-10 text-right">{splitPct}%</span>
                   </div>
+                ) : toolMode === 'magic' ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 w-full">
+                    <span className="break-keep">
+                      <strong>스마트 원클릭:</strong> 문·싱크대·가구 표면을 <strong>클릭(터치)</strong>하면 해당 면을 자동 인식해 필름으로 완전히 덮어줍니다!
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-bold">인식 범위</span>
+                      <input
+                        type="range"
+                        min={14}
+                        max={68}
+                        value={magicTolerance}
+                        onChange={(e) => setMagicTolerance(Number(e.target.value))}
+                        className="w-24 accent-amber-horang"
+                      />
+                      <span className="font-bold text-amber-deep w-7 text-right">{magicTolerance}</span>
+                    </div>
+                  </div>
                 ) : toolMode === 'polygon' ? (
                   <>
                     <span className="break-keep">
-                      <strong>사용법:</strong> 필름을 입힐 문·가구·싱크대의 모서리를 차례로 터치/클릭한 뒤{' '}
-                      <strong>[영역 완성]</strong>을 누르세요. (완성 후 흰 점을 드래그해 미세 조정 가능!)
+                      <strong>모서리 지정:</strong> 문·가구의 꼭짓점을 차례로 찍고 <strong>[영역 완성]</strong>을 누르세요. (완성 후 흰 점을 끌어 정교하게 맞출 수 있습니다.)
                     </span>
                     {draftPolygon.length > 0 && (
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -1228,19 +1612,21 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
                   </>
                 ) : toolMode === 'rect' ? (
                   <span className="break-keep">
-                    <strong>사용법:</strong> 사진 위에서 필름을 입힐 범위를 드래그하세요. 생성된 4개 꼭짓점을
-                    끌어 원근감에 맞게 자유롭게 맞출 수 있습니다.
+                    <strong>사각 드래그:</strong> 필름을 입힐 범위를 드래그하세요. 생성된 4개 꼭짓점을 끌어 원근에 맞게 조절할 수 있습니다.
                   </span>
                 ) : (
                   <div className="flex flex-wrap items-center justify-between gap-3 w-full">
                     <span>
-                      <strong>사용법:</strong> 손가락이나 마우스로 필름을 입힐 부분을 칠해보세요.
+                      <strong>{toolMode === 'eraser' ? '지우개:' : '자유 브러시:'}</strong>{' '}
+                      {toolMode === 'eraser'
+                        ? '손잡이나 삐져나온 부분을 문질러 깔끔하게 지워주세요.'
+                        : '손가락이나 마우스로 필름을 덧입힐 부분을 칠해주세요.'}
                     </span>
                     <div className="flex items-center gap-2">
-                      <span className="font-bold">브러시 크기</span>
+                      <span className="font-bold">크기</span>
                       <input
                         type="range"
-                        min={10}
+                        min={8}
                         max={65}
                         value={brushSize}
                         onChange={(e) => setBrushSize(Number(e.target.value))}
@@ -1264,15 +1650,20 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
                 className="w-full h-auto block touch-none cursor-crosshair"
                 aria-label="필름을 입힌 내 공간 셀프 스타일링 캔버스"
               />
+              {zones.length === 0 && draftPolygon.length === 0 && (
+                <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-ink-charcoal/85 text-cream-ivory text-xs font-bold shadow-lg border border-amber-horang/60 whitespace-nowrap">
+                  ✨ 사진에서 필름을 입힐 문·싱크대·가구를 클릭해보세요!
+                </div>
+              )}
             </div>
 
-            {/* Selected Zone Fine-Tuning Controls */}
+            {/* Selected Zone Realistic Wrap Controls */}
             {selectedZone && (
               <div className="bg-white rounded-2xl p-4 border border-ink-line shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b border-ink-line">
                   <div className="flex items-center gap-2">
                     <span className="px-2.5 py-1 rounded-lg bg-amber-horang text-white text-xs font-bold">
-                      선택 영역 조정
+                      선택 영역 마감 조절
                     </span>
                     <input
                       type="text"
@@ -1316,7 +1707,29 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                   <label className="flex items-center gap-3">
-                    <span className="font-bold text-ink-slate w-20 shrink-0">패턴 크기</span>
+                    <span className="font-bold text-ink-slate w-24 shrink-0">자연 입체 음영</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={0.7}
+                      step={0.05}
+                      value={selectedZone.shading}
+                      onChange={(e) =>
+                        setZones((prev) =>
+                          prev.map((z) =>
+                            z.id === selectedZone.id ? { ...z, shading: Number(e.target.value) } : z
+                          )
+                        )
+                      }
+                      className="flex-1 accent-amber-horang"
+                    />
+                    <span className="font-bold text-ink-charcoal w-12 text-right">
+                      {selectedZone.shading === 0 ? '완전단색' : `${Math.round((selectedZone.shading / 0.7) * 100)}%`}
+                    </span>
+                  </label>
+
+                  <label className="flex items-center gap-3">
+                    <span className="font-bold text-ink-slate w-24 shrink-0">필름 결 크기</span>
                     <input
                       type="range"
                       min={0.5}
@@ -1332,30 +1745,8 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
                       }
                       className="flex-1 accent-amber-horang"
                     />
-                    <span className="font-bold text-ink-charcoal w-9 text-right">
+                    <span className="font-bold text-ink-charcoal w-12 text-right">
                       {selectedZone.scale.toFixed(1)}x
-                    </span>
-                  </label>
-
-                  <label className="flex items-center gap-3">
-                    <span className="font-bold text-ink-slate w-20 shrink-0">필름 선명도</span>
-                    <input
-                      type="range"
-                      min={0.55}
-                      max={1}
-                      step={0.02}
-                      value={selectedZone.intensity}
-                      onChange={(e) =>
-                        setZones((prev) =>
-                          prev.map((z) =>
-                            z.id === selectedZone.id ? { ...z, intensity: Number(e.target.value) } : z
-                          )
-                        )
-                      }
-                      className="flex-1 accent-amber-horang"
-                    />
-                    <span className="font-bold text-ink-charcoal w-9 text-right">
-                      {Math.round(selectedZone.intensity * 100)}%
                     </span>
                   </label>
                 </div>
@@ -1385,11 +1776,9 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
             </div>
           </div>
 
-          {/* =============================================================== */}
-          {/* RIGHT COLUMN (5 cols): SWATCH BROWSER & APPLIED ZONES LIST      */}
-          {/* =============================================================== */}
+          {/* RIGHT COLUMN: APPLIED ZONES & KCC SWATCH BROWSER */}
           <div className="lg:col-span-5 xl:col-span-4 space-y-4">
-            {/* Applied Zones Manager (like KCC Styling's Upper/Lower/Tall picker) */}
+            {/* Applied Zones Manager */}
             <div className="bg-white rounded-3xl p-5 border border-ink-line shadow-sm">
               <div className="flex items-center justify-between mb-3">
                 <h2 className="text-sm font-bold text-ink-charcoal flex items-center gap-1.5">
@@ -1401,7 +1790,7 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
                   onClick={() => {
                     setSelectedZoneId(null);
                     setCompareMode(false);
-                    onToast('사진 위에서 새 영역을 지정해 주세요!');
+                    onToast('사진에서 새 영역을 클릭하거나 지정해 주세요! 다른 필름을 조합할 수 있어요.');
                   }}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-soft text-amber-deep text-[11px] font-bold hover:bg-amber-horang hover:text-white transition-colors"
                 >
@@ -1412,7 +1801,7 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
 
               {zones.length === 0 ? (
                 <p className="text-xs text-ink-muted bg-cream-paper rounded-xl p-3.5 text-center break-keep">
-                  아직 지정된 영역이 없습니다. 왼쪽 사진에서 시공할 부위를 드래그하거나 모서리를 찍어보세요.
+                  아직 지정된 영역이 없습니다. 왼쪽 사진에서 필름을 입힐 면을 클릭하거나 모서리를 찍어보세요.
                 </p>
               ) : (
                 <div className="space-y-2 max-h-44 overflow-y-auto horang-scroll pr-1">
@@ -1467,8 +1856,8 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
                   <h2 className="text-sm font-bold text-ink-charcoal">KCC 정품 필름 스와치</h2>
                   <p className="text-[11px] text-ink-muted mt-0.5">
                     {selectedZone
-                      ? `클릭 시 [${selectedZone.label}]에 바로 적용됩니다`
-                      : '새로 지정할 영역에 적용될 필름을 선택하세요'}
+                      ? `클릭 시 [${selectedZone.label}]에 실제 필름처럼 완전히 입혀집니다`
+                      : '새로 지정할 영역에 입힐 필름을 먼저 골라보세요'}
                   </p>
                 </div>
                 <span className="px-2.5 py-1 rounded-full bg-cream-paper border border-ink-line text-[11px] font-bold text-amber-dark">
@@ -1566,9 +1955,7 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
         </div>
       </section>
 
-      {/* ================================================================= */}
-      {/* MODAL 1: LIVE CAMERA CAPTURE MODAL (MOBILE & PC WEBCAM)           */}
-      {/* ================================================================= */}
+      {/* MODAL 1: LIVE CAMERA CAPTURE MODAL */}
       {cameraOpen && (
         <div
           className="fixed inset-0 z-[90] flex items-center justify-center p-4 bg-ink-deep/85 backdrop-blur-md"
@@ -1626,13 +2013,7 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
               ) : (
                 <>
                   <div className="relative rounded-2xl overflow-hidden bg-ink-deep aspect-[4/3] mb-4">
-                    <video
-                      ref={videoRef}
-                      autoPlay
-                      playsInline
-                      muted
-                      className="w-full h-full object-cover"
-                    />
+                    <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
                     <span className="absolute top-3 left-3 px-3 py-1 rounded-full bg-ink-charcoal/70 text-white text-[11px] font-semibold backdrop-blur-sm">
                       시공할 주방·문·가구가 정면으로 보이게 맞춰주세요
                     </span>
@@ -1676,9 +2057,7 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
         </div>
       )}
 
-      {/* ================================================================= */}
-      {/* MODAL 2: STYLING -> OPEN KAKAOTALK CONSULTATION MODAL             */}
-      {/* ================================================================= */}
+      {/* MODAL 2: STYLING -> OPEN KAKAOTALK CONSULTATION MODAL */}
       {kakaoModalOpen && (
         <div
           className="fixed inset-0 z-[90] flex items-center justify-center p-4 bg-ink-charcoal/70 backdrop-blur-sm"
@@ -1710,7 +2089,6 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
               <strong> 상담 메시지가 클립보드에 복사</strong>된 뒤 호랑필름 오픈카톡이 바로 열립니다.
             </p>
 
-            {/* Preview Thumbnail */}
             {exportPreviewUrl && (
               <div className="rounded-2xl overflow-hidden border border-ink-line mb-4 bg-ink-charcoal">
                 <img
@@ -1721,7 +2099,6 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
               </div>
             )}
 
-            {/* Quick Optional Consultation Fields */}
             <div className="space-y-3 mb-5">
               <div>
                 <label className="block text-xs font-bold text-ink-charcoal mb-1">시공 희망 부위</label>
@@ -1767,7 +2144,6 @@ export const SelfStylingPage: React.FC<SelfStylingPageProps> = ({ onToast }) => 
               </div>
             </div>
 
-            {/* Action Buttons */}
             <div className="space-y-2.5">
               <button
                 type="button"
